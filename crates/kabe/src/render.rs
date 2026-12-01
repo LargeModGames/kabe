@@ -225,23 +225,37 @@ fn create_pipeline(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::mpsc;
+    use std::sync::{Mutex, MutexGuard, OnceLock, mpsc};
 
     use super::*;
 
-    fn request_device() -> Option<(wgpu::Device, wgpu::Queue)> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::PRIMARY,
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
-        });
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            compatible_surface: None,
-            ..Default::default()
-        }))
-        .ok()?;
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()?;
-        Some((device, queue))
+    struct TestGpu {
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+    }
+
+    fn shared_gpu() -> Option<MutexGuard<'static, TestGpu>> {
+        // Intel Mesa Vulkan crashes when parallel tests create separate devices.
+        static GPU: OnceLock<Option<Mutex<TestGpu>>> = OnceLock::new();
+        let mutex = GPU
+            .get_or_init(|| {
+                let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+                    backends: wgpu::Backends::PRIMARY,
+                    ..wgpu::InstanceDescriptor::new_without_display_handle()
+                });
+                let adapter =
+                    pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                        compatible_surface: None,
+                        ..Default::default()
+                    }))
+                    .ok()?;
+                let (device, queue) =
+                    pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+                        .ok()?;
+                Some(Mutex::new(TestGpu { device, queue }))
+            })
+            .as_ref()?;
+        Some(mutex.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
     fn create_offscreen_texture(
@@ -330,7 +344,7 @@ mod tests {
 
     #[test]
     fn renders_a_known_colour_into_an_offscreen_texture() {
-        let Some((device, queue)) = request_device() else {
+        let Some(gpu) = shared_gpu() else {
             eprintln!("skipping GPU render test: no compatible adapter found");
             return;
         };
@@ -341,10 +355,11 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
 }
 ";
         let format = wgpu::TextureFormat::Rgba8Unorm;
-        let renderer = Renderer::new(device.clone(), queue.clone(), format, source).unwrap();
+        let renderer =
+            Renderer::new(gpu.device.clone(), gpu.queue.clone(), format, source).unwrap();
         assert_eq!(renderer.format(), format);
 
-        let texture = create_offscreen_texture(&device, 4, 4, format);
+        let texture = create_offscreen_texture(&gpu.device, 4, 4, format);
         let uniforms = Uniforms {
             resolution: [4.0, 4.0],
             mouse: [0.0, 0.0],
@@ -354,7 +369,7 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
         };
         renderer.render(&texture, &uniforms).unwrap();
 
-        let pixels = read_rgba8_pixels(&device, &queue, &texture);
+        let pixels = read_rgba8_pixels(&gpu.device, &gpu.queue, &texture);
         assert_eq!(pixels.len(), 16);
         for pixel in pixels {
             assert_eq!(pixel, [51, 102, 153, 255]);
@@ -363,7 +378,7 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
 
     #[test]
     fn passes_uniform_values_into_the_rendered_shader() {
-        let Some((device, queue)) = request_device() else {
+        let Some(gpu) = shared_gpu() else {
             eprintln!("skipping GPU uniform test: no compatible adapter found");
             return;
         };
@@ -379,8 +394,9 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
 }
 ";
         let format = wgpu::TextureFormat::Rgba8Unorm;
-        let renderer = Renderer::new(device.clone(), queue.clone(), format, source).unwrap();
-        let texture = create_offscreen_texture(&device, 2, 2, format);
+        let renderer =
+            Renderer::new(gpu.device.clone(), gpu.queue.clone(), format, source).unwrap();
+        let texture = create_offscreen_texture(&gpu.device, 2, 2, format);
         let uniforms = Uniforms {
             resolution: [64.0, 32.0],
             mouse: [10.0, 128.0],
@@ -390,13 +406,13 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
         };
         renderer.render(&texture, &uniforms).unwrap();
 
-        let pixels = read_rgba8_pixels(&device, &queue, &texture);
+        let pixels = read_rgba8_pixels(&gpu.device, &gpu.queue, &texture);
         assert_eq!(pixels, vec![[64, 128, 204, 200]; 4]);
     }
 
     #[test]
     fn rejects_a_target_texture_with_a_different_format() {
-        let Some((device, queue)) = request_device() else {
+        let Some(gpu) = shared_gpu() else {
             eprintln!("skipping GPU format mismatch test: no compatible adapter found");
             return;
         };
@@ -407,14 +423,14 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
 }
 ";
         let renderer = Renderer::new(
-            device.clone(),
-            queue,
+            gpu.device.clone(),
+            gpu.queue.clone(),
             wgpu::TextureFormat::Rgba8Unorm,
             source,
         )
         .unwrap();
         let wrong_texture =
-            create_offscreen_texture(&device, 2, 2, wgpu::TextureFormat::Bgra8Unorm);
+            create_offscreen_texture(&gpu.device, 2, 2, wgpu::TextureFormat::Bgra8Unorm);
         let uniforms = Uniforms {
             resolution: [2.0, 2.0],
             mouse: [0.0, 0.0],
@@ -433,7 +449,7 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
 
     #[test]
     fn invalid_shader_keeps_the_existing_pipeline_on_set_shader() {
-        let Some((device, queue)) = request_device() else {
+        let Some(gpu) = shared_gpu() else {
             eprintln!("skipping GPU set_shader test: no compatible adapter found");
             return;
         };
@@ -444,13 +460,14 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
 }
 ";
         let format = wgpu::TextureFormat::Rgba8Unorm;
-        let mut renderer = Renderer::new(device.clone(), queue.clone(), format, valid).unwrap();
+        let mut renderer =
+            Renderer::new(gpu.device.clone(), gpu.queue.clone(), format, valid).unwrap();
         let err = renderer
             .set_shader("fn main_image(frag_coord: vec2<f32>) -> vec4<f32> { return ; }")
             .unwrap_err();
         assert!(matches!(err, RenderError::Shader(shader_err) if shader_err.line == Some(1)));
 
-        let texture = create_offscreen_texture(&device, 2, 2, format);
+        let texture = create_offscreen_texture(&gpu.device, 2, 2, format);
         let uniforms = Uniforms {
             resolution: [2.0, 2.0],
             mouse: [0.0, 0.0],
@@ -459,13 +476,13 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
             frame: 0,
         };
         renderer.render(&texture, &uniforms).unwrap();
-        let pixels = read_rgba8_pixels(&device, &queue, &texture);
+        let pixels = read_rgba8_pixels(&gpu.device, &gpu.queue, &texture);
         assert_eq!(pixels, vec![[0, 255, 0, 255]; 4]);
     }
 
     #[test]
     fn shader_rejected_by_wgpu_returns_an_error_and_keeps_the_old_pipeline() {
-        let Some((device, queue)) = request_device() else {
+        let Some(gpu) = shared_gpu() else {
             eprintln!("skipping GPU pipeline rejection test: no compatible adapter found");
             return;
         };
@@ -476,8 +493,8 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
 }
 ";
         let format = wgpu::TextureFormat::Rgba8Unorm;
-        let new_err =
-            Renderer::new(device.clone(), queue.clone(), format, extra_binding).unwrap_err();
+        let new_err = Renderer::new(gpu.device.clone(), gpu.queue.clone(), format, extra_binding)
+            .unwrap_err();
         assert!(matches!(new_err, RenderError::Pipeline(_)), "{new_err}");
 
         let valid = "\
@@ -486,11 +503,12 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
     return vec4<f32>(0.0, 0.0, 1.0, 1.0);
 }
 ";
-        let mut renderer = Renderer::new(device.clone(), queue.clone(), format, valid).unwrap();
+        let mut renderer =
+            Renderer::new(gpu.device.clone(), gpu.queue.clone(), format, valid).unwrap();
         let set_err = renderer.set_shader(extra_binding).unwrap_err();
         assert!(matches!(set_err, RenderError::Pipeline(_)), "{set_err}");
 
-        let texture = create_offscreen_texture(&device, 2, 2, format);
+        let texture = create_offscreen_texture(&gpu.device, 2, 2, format);
         let uniforms = Uniforms {
             resolution: [2.0, 2.0],
             mouse: [0.0, 0.0],
@@ -499,7 +517,7 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
             frame: 0,
         };
         renderer.render(&texture, &uniforms).unwrap();
-        let pixels = read_rgba8_pixels(&device, &queue, &texture);
+        let pixels = read_rgba8_pixels(&gpu.device, &gpu.queue, &texture);
         assert_eq!(pixels, vec![[0, 0, 255, 255]; 4]);
     }
 }
