@@ -1,18 +1,26 @@
 //! kabe: live shader wallpapers.
 
 mod args;
+#[cfg(windows)]
+mod win32;
 
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use kabe::pacing::Pacer;
 
+#[cfg(windows)]
+use win32::{restore, run};
+
+#[cfg(not(windows))]
 const NO_BACKEND: &str = "this platform has no wallpaper backend yet";
 
+#[cfg(not(windows))]
 fn run(_source: &str, _pacer: Pacer, _end: Option<Instant>) -> Result<(), String> {
     Err(NO_BACKEND.to_string())
 }
 
+#[cfg(not(windows))]
 fn restore() -> Result<(), String> {
     Err(NO_BACKEND.to_string())
 }
