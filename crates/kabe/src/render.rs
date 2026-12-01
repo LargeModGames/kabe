@@ -19,6 +19,8 @@ pub enum RenderError {
         /// Format of the texture passed to [`Renderer::render`].
         actual: wgpu::TextureFormat,
     },
+    /// The graphics adapter cannot draw on the surface.
+    Surface,
 }
 
 impl From<ShaderError> for RenderError {
@@ -38,6 +40,7 @@ impl fmt::Display for RenderError {
                     "target texture format {actual:?} does not match pipeline format {expected:?}"
                 )
             }
+            Self::Surface => f.write_str("the graphics adapter cannot draw on the surface"),
         }
     }
 }
@@ -46,7 +49,7 @@ impl std::error::Error for RenderError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Shader(err) => Some(err),
-            Self::Pipeline(_) | Self::FormatMismatch { .. } => None,
+            Self::Pipeline(_) | Self::FormatMismatch { .. } | Self::Surface => None,
         }
     }
 }

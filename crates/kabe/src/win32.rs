@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use kabe::pacing::Pacer;
-use kabe::render::Renderer;
 use kabe::shader::Uniforms;
+use kabe::surface::Target;
 use wgpu::rwh::{RawDisplayHandle, RawWindowHandle, Win32WindowHandle, WindowsDisplayHandle};
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR, ScreenToClient};
@@ -45,12 +45,10 @@ impl Drop for Window {
     }
 }
 
-/// One monitor: its window, the surface on that window and the renderer.
+/// One monitor: its window and the target on that window.
 struct Output {
-    // The surface is declared before the window, so it drops first.
-    surface: wgpu::Surface<'static>,
-    config: wgpu::SurfaceConfiguration,
-    renderer: Renderer,
+    // The target is declared before the window, so its surface drops first.
+    target: Target,
     window: Window,
     frames: u32,
 }
@@ -77,55 +75,32 @@ impl Output {
             })
         }
         .map_err(|e| format!("cannot create a surface on the wallpaper window: {e}"))?;
-        let [width, height] = window.size;
-        let mut config = surface
-            .get_default_config(adapter, width, height)
-            .ok_or("the graphics adapter cannot draw on the wallpaper window")?;
-        // A shader writes display values, so the format must not encode them again.
-        let unorm = wgpu::TextureFormat::Bgra8Unorm;
-        if surface.get_capabilities(adapter).formats.contains(&unorm) {
-            config.format = unorm;
-        }
-        config.present_mode = wgpu::PresentMode::Fifo;
-        surface.configure(device, &config);
-        let renderer = Renderer::new(device.clone(), queue.clone(), config.format, source)
-            .map_err(|e| e.to_string())?;
-        Ok(Output {
+        let target = Target::new(
             surface,
-            config,
-            renderer,
+            adapter,
+            device.clone(),
+            queue.clone(),
+            window.size,
+            source,
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(Output {
+            target,
             window,
             frames: 0,
         })
     }
 
-    fn draw(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        cursor: POINT,
-        mut uniforms: Uniforms,
-    ) -> Result<(), String> {
-        let texture = match self.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(texture)
-            | wgpu::CurrentSurfaceTexture::Suboptimal(texture) => texture,
-            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                self.surface.configure(device, &self.config);
-                return Ok(());
-            }
-            _ => return Ok(()),
-        };
+    fn draw(&mut self, cursor: POINT, mut uniforms: Uniforms) -> Result<(), String> {
         let mut mouse = cursor;
         unsafe {
             let _ = ScreenToClient(self.window.hwnd, &mut mouse);
         }
         uniforms.resolution = self.window.size.map(|side| side as f32);
         uniforms.mouse = [mouse.x as f32, mouse.y as f32];
-        self.renderer
-            .render(&texture.texture, &uniforms)
-            .map_err(|e| e.to_string())?;
-        queue.present(texture);
-        self.frames += 1;
+        if self.target.draw(&uniforms).map_err(|e| e.to_string())? {
+            self.frames += 1;
+        }
         Ok(())
     }
 }
@@ -216,7 +191,7 @@ pub fn run(source: &str, mut pacer: Pacer, end: Option<Instant>) -> Result<(), S
             frame,
         };
         for output in &mut outputs {
-            output.draw(&device, &queue, cursor, uniforms)?;
+            output.draw(cursor, uniforms)?;
         }
         frame = frame.wrapping_add(1);
         last = now;
