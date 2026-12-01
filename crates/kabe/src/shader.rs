@@ -100,6 +100,8 @@ pub fn pack_uniforms(uniforms: &Uniforms) -> [u8; UNIFORM_SIZE] {
     bytes
 }
 
+const REQUIRED_SIGNATURE: &str = "fn main_image(frag_coord: vec2<f32>) -> vec4<f32>";
+
 /// Parses and validates a wallpaper shader with naga, reporting user line numbers.
 pub fn validate(user_source: &str) -> Result<(), ShaderError> {
     let combined = build_wgsl(user_source);
@@ -107,11 +109,7 @@ pub fn validate(user_source: &str) -> Result<(), ShaderError> {
         let loc = err
             .labels()
             .find_map(|(span, _)| span_to_user(span, &combined));
-        ShaderError {
-            line: loc.map(|(line, _)| line),
-            column: loc.map(|(_, col)| col),
-            message: err.message().to_string(),
-        }
+        shader_error(loc, err.message().to_string())
     })?;
     let mut validator = naga::valid::Validator::new(
         naga::valid::ValidationFlags::all(),
@@ -123,13 +121,25 @@ pub fn validate(user_source: &str) -> Result<(), ShaderError> {
             .spans()
             .filter_map(|&(span, _)| span_to_user(span, &combined))
             .last();
-        ShaderError {
-            line: loc.map(|(line, _)| line),
-            column: loc.map(|(_, col)| col),
-            message: format_error_chain(err.as_inner()),
-        }
+        shader_error(loc, format_error_chain(err.as_inner()))
     })?;
     Ok(())
+}
+
+fn shader_error(loc: Option<(u32, u32)>, detail: String) -> ShaderError {
+    match loc {
+        Some((line, column)) => ShaderError {
+            line: Some(line),
+            column: Some(column),
+            message: detail,
+        },
+        // Errors with no user span come from `kabe_fs` calling `main_image`.
+        None => ShaderError {
+            line: None,
+            column: None,
+            message: format!("expected `{REQUIRED_SIGNATURE}` ({detail})"),
+        },
+    }
 }
 
 fn prelude_line_count() -> u32 {
@@ -238,8 +248,32 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
     }
 
     #[test]
-    fn missing_main_image_fails_without_a_prelude_line_number() {
+    fn missing_main_image_fails_with_the_required_signature() {
         let err = validate("").unwrap_err();
         assert_eq!(err.line, None);
+        assert!(
+            err.to_string()
+                .contains("fn main_image(frag_coord: vec2<f32>) -> vec4<f32>"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn wrong_main_image_signature_names_the_required_signature() {
+        let cases = [
+            "fn main_image() -> vec4<f32> { return vec4<f32>(1.0); }",
+            "fn main_image(frag_coord: vec3<f32>) -> vec4<f32> { return vec4<f32>(frag_coord, 1.0); }",
+            "fn main_image(frag_coord: vec2<f32>) -> vec3<f32> { return vec3<f32>(frag_coord, 0.0); }",
+            "fn main_image(frag_coord: vec2<f32>) { let _u = frag_coord; }",
+        ];
+        for source in cases {
+            let err = validate(source).unwrap_err();
+            assert_eq!(err.line, None, "{source} -> {err}");
+            assert!(
+                err.to_string()
+                    .contains("fn main_image(frag_coord: vec2<f32>) -> vec4<f32>"),
+                "{source} -> {err}"
+            );
+        }
     }
 }
