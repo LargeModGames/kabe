@@ -30,7 +30,7 @@ impl Pacer {
         self.fps
     }
 
-    /// Returns the absolute time when the next frame should start.
+    /// Returns the next frame start time given `now`, the start time of the current frame.
     pub fn next_deadline(&mut self, now: Instant) -> Instant {
         if let Some(origin) = self.origin
             && let Some(next_frame) = self.frame.checked_add(1)
@@ -145,5 +145,26 @@ mod tests {
 
         let later = start + Duration::from_millis(7);
         assert_eq!(pacer.next_deadline(later), later + frame_offset(1, fps));
+    }
+
+    #[test]
+    fn slow_17_ms_frames_at_60_fps_run_without_extra_sleep() {
+        let start = Instant::now();
+        let fps = NonZeroU32::new(60).unwrap();
+        let mut pacer = Pacer::new(fps);
+        let render_time = Duration::from_millis(17);
+
+        let frames = 600_u32;
+        let mut frame_start = start;
+        for _ in 0..frames {
+            let deadline = pacer.next_deadline(frame_start);
+            let frame_end = frame_start + render_time;
+            frame_start = frame_end.max(deadline);
+        }
+
+        let elapsed = frame_start.duration_since(start);
+        assert_eq!(elapsed, render_time * frames);
+        let actual_fps = f64::from(frames) / elapsed.as_secs_f64();
+        assert!((actual_fps - (1000.0 / 17.0)).abs() < 1e-6);
     }
 }
