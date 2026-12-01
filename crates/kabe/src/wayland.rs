@@ -18,13 +18,20 @@ use smithay_client_toolkit::reexports::calloop::generic::Generic;
 use smithay_client_toolkit::reexports::calloop::{EventLoop, Interest, Mode, PostAction};
 use smithay_client_toolkit::reexports::calloop_wayland_source::WaylandSource;
 use smithay_client_toolkit::reexports::client::globals::registry_queue_init;
-use smithay_client_toolkit::reexports::client::protocol::{wl_output, wl_surface};
+use smithay_client_toolkit::reexports::client::protocol::{
+    wl_output, wl_pointer, wl_seat, wl_surface,
+};
 use smithay_client_toolkit::reexports::client::{Connection, Proxy, QueueHandle};
 use smithay_client_toolkit::registry::{ProvidesRegistryState, RegistryState};
+use smithay_client_toolkit::seat::pointer::{
+    CursorIcon, PointerEvent, PointerEventKind, PointerHandler, ThemeSpec, ThemedPointer,
+};
+use smithay_client_toolkit::seat::{Capability, SeatHandler, SeatState};
 use smithay_client_toolkit::shell::WaylandSurface;
 use smithay_client_toolkit::shell::wlr_layer::{
     Anchor, Layer, LayerShell, LayerShellHandler, LayerSurface, LayerSurfaceConfigure,
 };
+use smithay_client_toolkit::shm::{Shm, ShmHandler};
 use smithay_client_toolkit::{delegate_dispatch2, delegate_registry, registry_handlers};
 use wgpu::rwh::{RawDisplayHandle, RawWindowHandle, WaylandDisplayHandle, WaylandWindowHandle};
 
@@ -47,6 +54,8 @@ struct Output {
     deadline: Instant,
     last: Instant,
     frames: u32,
+    /// The last pointer position on this output, in pixels.
+    mouse: [f32; 2],
 }
 
 impl Output {
@@ -58,6 +67,9 @@ impl Output {
 struct App {
     registry: RegistryState,
     output_state: OutputState,
+    seat_state: SeatState,
+    shm: Shm,
+    pointer: Option<ThemedPointer>,
     compositor: CompositorState,
     layer_shell: LayerShell,
     display: NonNull<c_void>,
@@ -112,7 +124,7 @@ impl App {
             }
             let uniforms = Uniforms {
                 resolution: output.pixels().map(|side| side as f32),
-                mouse: [0.0; 2],
+                mouse: output.mouse,
                 time: (now - self.start).as_secs_f32(),
                 delta: (now - output.last).as_secs_f32(),
                 frame: output.frames,
@@ -236,6 +248,7 @@ impl OutputHandler for App {
             deadline: now,
             last: now,
             frames: 0,
+            mouse: [0.0; 2],
         });
     }
 
@@ -286,11 +299,88 @@ impl LayerShellHandler for App {
     }
 }
 
+impl SeatHandler for App {
+    fn seat_state(&mut self) -> &mut SeatState {
+        &mut self.seat_state
+    }
+
+    fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
+
+    fn new_capability(
+        &mut self,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+        seat: wl_seat::WlSeat,
+        capability: Capability,
+    ) {
+        if capability == Capability::Pointer && self.pointer.is_none() {
+            let cursor = self.compositor.create_surface(qh);
+            self.pointer = self
+                .seat_state
+                .get_pointer_with_theme::<_, ()>(
+                    qh,
+                    &seat,
+                    self.shm.wl_shm(),
+                    cursor,
+                    ThemeSpec::default(),
+                )
+                .ok();
+        }
+    }
+
+    fn remove_capability(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: wl_seat::WlSeat,
+        capability: Capability,
+    ) {
+        if capability == Capability::Pointer {
+            self.pointer = None;
+        }
+    }
+
+    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
+}
+
+impl PointerHandler for App {
+    fn pointer_frame(
+        &mut self,
+        conn: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_pointer::WlPointer,
+        events: &[PointerEvent],
+    ) {
+        for event in events {
+            match event.kind {
+                PointerEventKind::Leave { .. } => continue,
+                // Without this the cursor keeps the picture of the window that it left.
+                PointerEventKind::Enter { .. } => {
+                    if let Some(pointer) = &self.pointer {
+                        let _ = pointer.set_cursor(conn, CursorIcon::Default);
+                    }
+                }
+                _ => {}
+            }
+            if let Some(output) = self.output_of(&event.surface) {
+                let scale = output.scale as f32;
+                output.mouse = [event.position.0, event.position.1].map(|unit| unit as f32 * scale);
+            }
+        }
+    }
+}
+
+impl ShmHandler for App {
+    fn shm_state(&mut self) -> &mut Shm {
+        &mut self.shm
+    }
+}
+
 impl ProvidesRegistryState for App {
     fn registry(&mut self) -> &mut RegistryState {
         &mut self.registry
     }
-    registry_handlers![OutputState];
+    registry_handlers![OutputState, SeatState];
 }
 
 delegate_registry!(App);
@@ -314,6 +404,7 @@ pub fn run(source: &str, pacer: Pacer, end: Option<Instant>) -> Result<(), Strin
     let compositor = CompositorState::bind(&globals, &qh).map_err(|e| e.to_string())?;
     let layer_shell = LayerShell::bind(&globals, &qh)
         .map_err(|_| "the compositor has no wlr-layer-shell protocol")?;
+    let shm = Shm::bind(&globals, &qh).map_err(|e| e.to_string())?;
     let display = NonNull::new(conn.backend().display_ptr().cast::<c_void>())
         .ok_or("the Wayland connection has no display handle")?;
 
@@ -333,6 +424,9 @@ pub fn run(source: &str, pacer: Pacer, end: Option<Instant>) -> Result<(), Strin
     let mut app = App {
         registry: RegistryState::new(&globals),
         output_state: OutputState::new(&globals, &qh),
+        seat_state: SeatState::new(&globals, &qh),
+        shm,
+        pointer: None,
         compositor,
         layer_shell,
         display,
