@@ -48,7 +48,7 @@ A wallpaper shader is a WGSL file that defines `main_image`. It reads the unifor
 ```wgsl
 // kabe.resolution: vec2<f32>  size of the monitor in pixels
 // kabe.mouse: vec2<f32>       cursor position in pixels, origin at the top left
-// kabe.time: f32              seconds since the start
+// kabe.time: f32              seconds since the start, back at 0 after each hour
 // kabe.delta: f32             seconds since the previous frame
 // kabe.frame: u32             frame counter
 

@@ -10,7 +10,7 @@ use std::ptr::NonNull;
 use std::time::{Duration, Instant};
 
 use kabe::pacing::Pacer;
-use kabe::shader::Uniforms;
+use kabe::shader::{Uniforms, wrapped_time};
 use kabe::surface::Target;
 use smithay_client_toolkit::compositor::{CompositorHandler, CompositorState, FrameCallbackData};
 use smithay_client_toolkit::output::{OutputHandler, OutputState};
@@ -126,7 +126,7 @@ impl App {
             let uniforms = Uniforms {
                 resolution: output.pixels().map(|side| side as f32),
                 mouse: output.mouse,
-                time: (now - self.start).as_secs_f32(),
+                time: wrapped_time(now - self.start),
                 delta: (now - output.last).as_secs_f32(),
                 frame: output.frames,
             };

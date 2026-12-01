@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use kabe::pacing::Pacer;
-use kabe::shader::Uniforms;
+use kabe::shader::{Uniforms, wrapped_time};
 use kabe::surface::Target;
 use wgpu::rwh::{RawDisplayHandle, RawWindowHandle, Win32WindowHandle, WindowsDisplayHandle};
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -186,7 +186,7 @@ pub fn run(source: &str, mut pacer: Pacer, end: Option<Instant>) -> Result<(), S
         let uniforms = Uniforms {
             resolution: [0.0; 2],
             mouse: [0.0; 2],
-            time: (now - start).as_secs_f32(),
+            time: wrapped_time(now - start),
             delta: (now - last).as_secs_f32(),
             frame,
         };

@@ -1,6 +1,7 @@
 //! Contract between kabe and a WGSL wallpaper shader.
 
 use std::fmt;
+use std::time::Duration;
 
 use wgpu::naga;
 
@@ -44,12 +45,23 @@ pub struct Uniforms {
     pub resolution: [f32; 2],
     /// Cursor position in pixels, origin at the top left.
     pub mouse: [f32; 2],
-    /// Elapsed seconds since the wallpaper started.
+    /// Seconds since the wallpaper started, from [`wrapped_time`].
     pub time: f32,
     /// Elapsed seconds since the previous frame.
     pub delta: f32,
     /// Zero-based frame counter.
     pub frame: u32,
+}
+
+/// The `time` uniform starts again at zero after this many seconds.
+pub const TIME_PERIOD_SECS: u64 = 3600;
+
+/// The `time` uniform of a wallpaper that started `elapsed` ago.
+///
+/// An `f32` of seconds gets coarse on a long run, so the value wraps.
+#[must_use]
+pub fn wrapped_time(elapsed: Duration) -> f32 {
+    Duration::new(elapsed.as_secs() % TIME_PERIOD_SECS, elapsed.subsec_nanos()).as_secs_f32()
 }
 
 /// Error returned when a wallpaper shader fails WGSL parsing or validation.
@@ -190,6 +202,14 @@ mod tests {
         expected[24..28].copy_from_slice(&42_u32.to_le_bytes());
         expected[28..32].copy_from_slice(&[0, 0, 0, 0]);
         assert_eq!(packed, expected);
+    }
+
+    #[test]
+    fn time_starts_again_at_zero_after_each_hour() {
+        assert_eq!(wrapped_time(Duration::from_millis(1500)), 1.5);
+        assert_eq!(wrapped_time(Duration::from_millis(3_599_500)), 3599.5);
+        assert_eq!(wrapped_time(Duration::from_secs(3600)), 0.0);
+        assert_eq!(wrapped_time(Duration::from_millis(360_000_250)), 0.25);
     }
 
     #[test]

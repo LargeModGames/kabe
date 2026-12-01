@@ -14,3 +14,5 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
 - `kabe run` and `kabe restore` work on Wayland compositors with `wlr-layer-shell`. The
   shader draws on the background layer of each monitor, and a monitor that is slower
   than the frame limit draws at its own rate.
+- `kabe.time` starts again at 0 after each hour, so the motion of a shader stays even on
+  a long run.
