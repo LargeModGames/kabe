@@ -10,6 +10,7 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use kabe::pacing::Pacer;
+use kabe::shader::Language;
 
 #[cfg(target_os = "linux")]
 use wayland::{restore, run};
@@ -52,7 +53,7 @@ fn run_shader(options: &args::Run) -> Result<(), String> {
     let path = options.shader.display();
     let source =
         std::fs::read_to_string(&options.shader).map_err(|e| format!("cannot read {path}: {e}"))?;
-    kabe::shader::validate(&source).map_err(|e| format!("{path}: {e}"))?;
+    kabe::shader::validate(Language::Wgsl, &source).map_err(|e| format!("{path}: {e}"))?;
     let end = options
         .seconds
         .map(|seconds| Instant::now() + Duration::from_secs(seconds.get().into()));

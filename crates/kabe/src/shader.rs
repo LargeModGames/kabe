@@ -1,9 +1,36 @@
-//! Contract between kabe and a WGSL wallpaper shader.
+//! Contract between kabe and a wallpaper shader.
 
 use std::fmt;
 use std::time::Duration;
 
 use wgpu::naga;
+
+/// Language of a wallpaper shader.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Language {
+    /// WGSL that defines `main_image` and reads the uniform block `kabe`.
+    Wgsl,
+    /// GLSL in the Shadertoy form: it defines `mainImage` and reads `iResolution`, `iTime`,
+    /// `iTimeDelta`, `iFrame` and `iMouse`.
+    Glsl,
+}
+
+impl Language {
+    /// The kabe text before and after the user text.
+    fn frame(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Wgsl => (PRELUDE, ""),
+            Self::Glsl => (GLSL_PRELUDE, GLSL_POSTLUDE),
+        }
+    }
+
+    fn signature(self) -> &'static str {
+        match self {
+            Self::Wgsl => "fn main_image(frag_coord: vec2<f32>) -> vec4<f32>",
+            Self::Glsl => "void mainImage(out vec4 fragColor, in vec2 fragCoord)",
+        }
+    }
+}
 
 /// Byte size of the packed `struct Kabe` uniform buffer.
 pub const UNIFORM_SIZE: usize = 32;
@@ -14,7 +41,7 @@ pub const VERTEX_ENTRY: &str = "kabe_vs";
 /// Fragment entry point name defined in [`PRELUDE`].
 pub const FRAGMENT_ENTRY: &str = "kabe_fs";
 
-/// WGSL prelude prepended to every wallpaper shader.
+/// WGSL prelude prepended to every WGSL wallpaper shader.
 pub const PRELUDE: &str = "\
 struct Kabe {
     resolution: vec2<f32>,
@@ -35,6 +62,39 @@ fn kabe_vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
 @fragment
 fn kabe_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     return main_image(pos.xy);
+}
+";
+
+/// GLSL text before the user shader. The block has the layout of `struct Kabe`.
+const GLSL_PRELUDE: &str = "\
+#version 450
+layout(set = 0, binding = 0) uniform Kabe {
+    vec2 kabe_resolution;
+    vec2 kabe_mouse;
+    float kabe_time;
+    float kabe_delta;
+    uint kabe_frame;
+};
+layout(location = 0) out vec4 kabe_color;
+vec3 iResolution;
+float iTime;
+float iTimeDelta;
+int iFrame;
+vec4 iMouse;
+";
+
+/// GLSL text after the user shader. Shadertoy has its origin at the bottom left and
+/// draws each pixel opaque.
+const GLSL_POSTLUDE: &str = "
+void main() {
+    iResolution = vec3(kabe_resolution, 1.0);
+    iTime = kabe_time;
+    iTimeDelta = kabe_delta;
+    iFrame = int(kabe_frame);
+    iMouse = vec4(kabe_mouse.x, kabe_resolution.y - kabe_mouse.y, 0.0, 0.0);
+    vec4 kabe_out = vec4(0.0);
+    mainImage(kabe_out, vec2(gl_FragCoord.x, kabe_resolution.y - gl_FragCoord.y));
+    kabe_color = vec4(kabe_out.rgb, 1.0);
 }
 ";
 
@@ -64,7 +124,7 @@ pub fn wrapped_time(elapsed: Duration) -> f32 {
     Duration::new(elapsed.as_secs() % TIME_PERIOD_SECS, elapsed.subsec_nanos()).as_secs_f32()
 }
 
-/// Error returned when a wallpaper shader fails WGSL parsing or validation.
+/// Error returned when a wallpaper shader fails parsing or validation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShaderError {
     /// One-based line number in the user shader text, if the error lies there.
@@ -89,13 +149,11 @@ impl fmt::Display for ShaderError {
 
 impl std::error::Error for ShaderError {}
 
-/// Combines [`PRELUDE`] with the user wallpaper shader text.
+/// Puts the kabe text of `language` around the user wallpaper shader text.
 #[must_use]
-pub fn build_wgsl(user_source: &str) -> String {
-    let mut wgsl = String::with_capacity(PRELUDE.len() + user_source.len());
-    wgsl.push_str(PRELUDE);
-    wgsl.push_str(user_source);
-    wgsl
+pub fn build(language: Language, user_source: &str) -> String {
+    let (prelude, postlude) = language.frame();
+    [prelude, user_source, postlude].concat()
 }
 
 /// Packs uniform values into the 32-byte WGSL layout of `struct Kabe`.
@@ -112,59 +170,71 @@ pub fn pack_uniforms(uniforms: &Uniforms) -> [u8; UNIFORM_SIZE] {
     bytes
 }
 
-const REQUIRED_SIGNATURE: &str = "fn main_image(frag_coord: vec2<f32>) -> vec4<f32>";
-
 /// Parses and validates a wallpaper shader with naga, reporting user line numbers.
-pub fn validate(user_source: &str) -> Result<(), ShaderError> {
-    let combined = build_wgsl(user_source);
-    let module = naga::front::wgsl::parse_str(&combined).map_err(|err| {
-        let loc = err
-            .labels()
-            .find_map(|(span, _)| span_to_user(span, &combined));
-        shader_error(loc, err.message().to_string())
-    })?;
+pub fn validate(language: Language, user_source: &str) -> Result<(), ShaderError> {
+    let combined = build(language, user_source);
+    let before = line_breaks(language.frame().0);
+    let user_lines = before + 1..=before + 1 + line_breaks(user_source);
+    let user_loc = |span: naga::Span| {
+        if !span.is_defined() {
+            return None;
+        }
+        let loc = span.location(&combined);
+        user_lines
+            .contains(&loc.line_number)
+            .then(|| (loc.line_number - before, loc.line_position))
+    };
+    let module = match language {
+        Language::Wgsl => naga::front::wgsl::parse_str(&combined).map_err(|err| {
+            let loc = err.labels().find_map(|(span, _)| user_loc(span));
+            shader_error(language, loc, err.message().to_string())
+        })?,
+        Language::Glsl => {
+            let options = naga::front::glsl::Options::from(naga::ShaderStage::Fragment);
+            naga::front::glsl::Frontend::default()
+                .parse(&options, &combined)
+                .map_err(|errors| {
+                    let errors = &errors.errors;
+                    // An error in the user text can cause more errors after it.
+                    let (loc, error) = errors
+                        .iter()
+                        .find_map(|err| Some((Some(user_loc(err.meta)?), Some(err))))
+                        .unwrap_or((None, errors.first()));
+                    let detail = error.map(|err| err.kind.to_string());
+                    shader_error(language, loc, detail.unwrap_or_default())
+                })?
+        }
+    };
     let mut validator = naga::valid::Validator::new(
         naga::valid::ValidationFlags::all(),
         naga::valid::Capabilities::empty(),
     );
     validator.validate(&module).map_err(|err| {
         // Naga appends inner spans after outer scopes in `WithSpan`, so take the last user span.
-        let loc = err
-            .spans()
-            .filter_map(|&(span, _)| span_to_user(span, &combined))
-            .last();
-        shader_error(loc, format_error_chain(err.as_inner()))
+        let loc = err.spans().filter_map(|&(span, _)| user_loc(span)).last();
+        shader_error(language, loc, format_error_chain(err.as_inner()))
     })?;
     Ok(())
 }
 
-fn shader_error(loc: Option<(u32, u32)>, detail: String) -> ShaderError {
+fn shader_error(language: Language, loc: Option<(u32, u32)>, detail: String) -> ShaderError {
     match loc {
         Some((line, column)) => ShaderError {
             line: Some(line),
             column: Some(column),
             message: detail,
         },
-        // Errors with no user span come from `kabe_fs` calling `main_image`.
+        // Errors with no user span come from the kabe text that calls the user function.
         None => ShaderError {
             line: None,
             column: None,
-            message: format!("expected `{REQUIRED_SIGNATURE}` ({detail})"),
+            message: format!("expected `{}` ({detail})", language.signature()),
         },
     }
 }
 
-fn prelude_line_count() -> u32 {
-    PRELUDE.bytes().filter(|&b| b == b'\n').count() as u32
-}
-
-fn span_to_user(span: naga::Span, combined: &str) -> Option<(u32, u32)> {
-    if !span.is_defined() {
-        return None;
-    }
-    let offset = prelude_line_count();
-    let loc = span.location(combined);
-    (loc.line_number > offset).then(|| (loc.line_number - offset, loc.line_position))
+fn line_breaks(text: &str) -> u32 {
+    text.bytes().filter(|&b| b == b'\n').count() as u32
 }
 
 fn format_error_chain(err: &dyn std::error::Error) -> String {
@@ -222,7 +292,7 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
     return vec4<f32>(uv.x, m.y, sin(kabe.time) + blink, 1.0);
 }
 ";
-        assert_eq!(validate(source), Ok(()));
+        assert_eq!(validate(Language::Wgsl, source), Ok(()));
     }
 
     #[test]
@@ -234,7 +304,7 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
     return vec4<f32>(uv, 0.0, 1.0);
 }
 ";
-        let err = validate(source).unwrap_err();
+        let err = validate(Language::Wgsl, source).unwrap_err();
         assert_eq!(err.line, Some(3));
         assert!(err.to_string().contains("line 3"), "{err}");
     }
@@ -249,7 +319,7 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
     return vec4<f32>(wrong, 0.0, 0.0, 1.0);
 }
 ";
-        let err = validate(source).unwrap_err();
+        let err = validate(Language::Wgsl, source).unwrap_err();
         assert_eq!(err.line, Some(4));
         assert!(err.to_string().contains("line 4"), "{err}");
     }
@@ -262,14 +332,14 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
     return vec3<f32>(uv, 0.0);
 }
 ";
-        let err = validate(source).unwrap_err();
+        let err = validate(Language::Wgsl, source).unwrap_err();
         assert_eq!(err.line, Some(3));
         assert!(err.to_string().contains("line 3"), "{err}");
     }
 
     #[test]
     fn missing_main_image_fails_with_the_required_signature() {
-        let err = validate("").unwrap_err();
+        let err = validate(Language::Wgsl, "").unwrap_err();
         assert_eq!(err.line, None);
         assert!(
             err.to_string()
@@ -287,7 +357,7 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
             "fn main_image(frag_coord: vec2<f32>) { let _u = frag_coord; }",
         ];
         for source in cases {
-            let err = validate(source).unwrap_err();
+            let err = validate(Language::Wgsl, source).unwrap_err();
             assert_eq!(err.line, None, "{source} -> {err}");
             assert!(
                 err.to_string()
@@ -295,5 +365,107 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
                 "{source} -> {err}"
             );
         }
+    }
+
+    const GLSL_VALID: &str = "\
+#define SPEED 2.0
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    vec2 uv = fragCoord / iResolution.xy;
+    vec2 m = iMouse.xy / iResolution.xy;
+    float blink = float(iFrame % 2) * iTimeDelta;
+    fragColor = vec4(uv.x, m.y, sin(iTime * SPEED) + blink, 1.0);
+}";
+
+    #[test]
+    fn valid_glsl_shader_using_the_shadertoy_inputs_passes_validation() {
+        assert_eq!(validate(Language::Glsl, GLSL_VALID), Ok(()));
+    }
+
+    #[test]
+    fn glsl_syntax_error_reports_the_line_in_the_user_shader() {
+        let source = "\
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    vec2 uv = fragCoord / iResolution.xy;
+    float broken = ;
+    fragColor = vec4(uv, 0.0, 1.0);
+}
+";
+        let err = validate(Language::Glsl, source).unwrap_err();
+        assert_eq!(err.line, Some(3));
+        assert!(err.to_string().contains("line 3"), "{err}");
+    }
+
+    #[test]
+    fn glsl_type_error_reports_the_line_in_the_user_shader() {
+        let source = "\
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    float a = fragCoord.x;
+    vec3 b = vec3(1.0);
+    vec2 wrong = a + b;
+    fragColor = vec4(wrong, 0.0, 1.0);
+}
+";
+        let err = validate(Language::Glsl, source).unwrap_err();
+        assert_eq!(err.line, Some(4));
+        assert!(err.to_string().contains("line 4"), "{err}");
+    }
+
+    #[test]
+    fn glsl_texture_channel_is_an_unknown_name_on_its_line() {
+        let source = "\
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    fragColor = texture(iChannel0, fragCoord / iResolution.xy);
+}
+";
+        let err = validate(Language::Glsl, source).unwrap_err();
+        assert_eq!(err.line, Some(2));
+        assert!(err.to_string().contains("iChannel0"), "{err}");
+    }
+
+    #[test]
+    fn glsl_without_a_fitting_main_image_names_the_required_signature() {
+        let cases = [
+            "",
+            "float f(float x) { return x; }",
+            "void mainImage(out vec3 fragColor, in vec2 fragCoord) { fragColor = vec3(fragCoord, 0.0); }",
+        ];
+        for source in cases {
+            let err = validate(Language::Glsl, source).unwrap_err();
+            assert_eq!(err.line, None, "{source} -> {err}");
+            assert!(
+                err.to_string()
+                    .contains("void mainImage(out vec4 fragColor, in vec2 fragCoord)"),
+                "{source} -> {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn glsl_uniform_block_has_the_layout_of_the_wgsl_struct() {
+        fn kabe_layout(module: &naga::Module) -> (Vec<u32>, u32) {
+            module
+                .types
+                .iter()
+                .find_map(|(_, ty)| match &ty.inner {
+                    naga::TypeInner::Struct { members, span }
+                        if ty.name.as_deref() == Some("Kabe") =>
+                    {
+                        Some((members.iter().map(|member| member.offset).collect(), *span))
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        }
+        let wgsl = "fn main_image(p: vec2<f32>) -> vec4<f32> { return vec4<f32>(p, 0.0, 1.0); }";
+        let wgsl = naga::front::wgsl::parse_str(&build(Language::Wgsl, wgsl)).unwrap();
+        let glsl = naga::front::glsl::Frontend::default()
+            .parse(
+                &naga::ShaderStage::Fragment.into(),
+                &build(Language::Glsl, GLSL_VALID),
+            )
+            .unwrap();
+        let expected = (vec![0, 8, 16, 20, 24], UNIFORM_SIZE as u32);
+        assert_eq!(kabe_layout(&wgsl), expected);
+        assert_eq!(kabe_layout(&glsl), expected);
     }
 }

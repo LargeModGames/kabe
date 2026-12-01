@@ -3,7 +3,7 @@
 use std::fmt;
 use std::num::NonZeroU64;
 
-use crate::shader::{self, ShaderError, Uniforms};
+use crate::shader::{self, Language, ShaderError, Uniforms};
 
 /// Error returned when creating, updating, or running a renderer fails.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,8 +74,8 @@ impl Renderer {
         format: wgpu::TextureFormat,
         user_source: &str,
     ) -> Result<Self, RenderError> {
-        shader::validate(user_source)?;
-        let wgsl = shader::build_wgsl(user_source);
+        shader::validate(Language::Wgsl, user_source)?;
+        let wgsl = shader::build(Language::Wgsl, user_source);
 
         let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("kabe-uniforms"),
@@ -124,8 +124,8 @@ impl Renderer {
 
     /// Replaces the active wallpaper shader after validating the new source.
     pub fn set_shader(&mut self, user_source: &str) -> Result<(), RenderError> {
-        shader::validate(user_source)?;
-        let wgsl = shader::build_wgsl(user_source);
+        shader::validate(Language::Wgsl, user_source)?;
+        let wgsl = shader::build(Language::Wgsl, user_source);
         self.pipeline = create_pipeline(&self.device, &self.pipeline_layout, self.format, &wgsl)?;
         Ok(())
     }

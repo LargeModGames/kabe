@@ -15,7 +15,7 @@ workspace = true
 
 [dependencies]
 pollster = "1"
-wgpu = { version = "=30.0.2", default-features = false, features = ["std", "dx12", "vulkan", "wgsl"] }
+wgpu = { version = "=30.0.2", default-features = false, features = ["std", "dx12", "vulkan", "wgsl", "glsl"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # `system` links libwayland-client: Vulkan needs its wl_display and wl_surface pointers.
