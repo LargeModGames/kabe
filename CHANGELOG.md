@@ -16,3 +16,5 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
   than the frame limit draws at its own rate.
 - `kabe.time` starts again at 0 after each hour, so the motion of a shader stays even on
   a long run.
+- `kabe run` draws GLSL shaders in the Shadertoy form (one pass, no textures). The end of
+  the file name selects the language: `.wgsl` for WGSL, `.glsl` or `.frag` for GLSL.

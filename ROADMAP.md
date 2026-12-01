@@ -54,7 +54,7 @@ This file says where kabe is going. It is a direction, not a plan with dates.
 | Open source (GPL-3.0) | Yes |
 | Standalone WGSL shaders | Done |
 | CLI control | Done (`kabe run`, `kabe restore`), more commands planned |
-| Shadertoy imports | Planned |
+| Shadertoy imports | Partly: shaders with one pass and no textures |
 | Steam Workshop | Planned |
 | Native MilkDrop 2 and 3 | Through tidewarp |
 | HLSL shader imports | Through wgslift |
