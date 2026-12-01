@@ -17,6 +17,13 @@ workspace = true
 pollster = "1"
 wgpu = { version = "=30.0.2", default-features = false, features = ["std", "dx12", "vulkan", "wgsl"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# `system` links libwayland-client: Vulkan needs its wl_display and wl_surface pointers.
+smithay-client-toolkit = { version = "0.21", default-features = false, features = [
+    "calloop",
+    "system",
+] }
+
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
     "Win32_Foundation",

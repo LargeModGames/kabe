@@ -1,6 +1,8 @@
 //! kabe: live shader wallpapers.
 
 mod args;
+#[cfg(target_os = "linux")]
+mod wayland;
 #[cfg(windows)]
 mod win32;
 
@@ -9,13 +11,15 @@ use std::time::{Duration, Instant};
 
 use kabe::pacing::Pacer;
 
+#[cfg(target_os = "linux")]
+use wayland::run;
 #[cfg(windows)]
 use win32::{restore, run};
 
 #[cfg(not(windows))]
 const NO_BACKEND: &str = "this platform has no wallpaper backend yet";
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn run(_source: &str, _pacer: Pacer, _end: Option<Instant>) -> Result<(), String> {
     Err(NO_BACKEND.to_string())
 }

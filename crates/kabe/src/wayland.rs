@@ -1,0 +1,369 @@
+//! Wayland backend: one layer surface for each output, on the background layer.
+
+#![allow(unsafe_code)]
+
+use std::ffi::c_void;
+use std::ptr::NonNull;
+use std::time::Instant;
+
+use kabe::pacing::Pacer;
+use kabe::shader::Uniforms;
+use kabe::surface::Target;
+use smithay_client_toolkit::compositor::{CompositorHandler, CompositorState, FrameCallbackData};
+use smithay_client_toolkit::output::{OutputHandler, OutputState};
+use smithay_client_toolkit::reexports::calloop::EventLoop;
+use smithay_client_toolkit::reexports::calloop_wayland_source::WaylandSource;
+use smithay_client_toolkit::reexports::client::globals::registry_queue_init;
+use smithay_client_toolkit::reexports::client::protocol::{wl_output, wl_surface};
+use smithay_client_toolkit::reexports::client::{Connection, Proxy, QueueHandle};
+use smithay_client_toolkit::registry::{ProvidesRegistryState, RegistryState};
+use smithay_client_toolkit::shell::WaylandSurface;
+use smithay_client_toolkit::shell::wlr_layer::{
+    Anchor, Layer, LayerShell, LayerShellHandler, LayerSurface, LayerSurfaceConfigure,
+};
+use smithay_client_toolkit::{delegate_dispatch2, delegate_registry, registry_handlers};
+use wgpu::rwh::{RawDisplayHandle, RawWindowHandle, WaylandDisplayHandle, WaylandWindowHandle};
+
+/// One output: its layer surface, the target on that surface and its frame limit.
+struct Output {
+    // The target is declared before the layer surface, so its surface drops first.
+    target: Option<Target>,
+    layer: LayerSurface,
+    wl_output: wl_output::WlOutput,
+    /// The size in surface units. The buffer has `scale` pixels for each unit.
+    size: [u32; 2],
+    scale: u32,
+    pacer: Pacer,
+    /// The compositor is ready for a new frame.
+    ready: bool,
+    /// No frame starts before this time.
+    deadline: Instant,
+    last: Instant,
+    frames: u32,
+}
+
+impl Output {
+    fn pixels(&self) -> [u32; 2] {
+        self.size.map(|side| side * self.scale)
+    }
+}
+
+struct App {
+    registry: RegistryState,
+    output_state: OutputState,
+    compositor: CompositorState,
+    layer_shell: LayerShell,
+    display: NonNull<c_void>,
+    instance: wgpu::Instance,
+    adapter: wgpu::Adapter,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    source: String,
+    pacer: Pacer,
+    start: Instant,
+    outputs: Vec<Output>,
+    /// The first error of an event handler. It ends the run.
+    error: Option<String>,
+}
+
+impl App {
+    fn target(&self, layer: &LayerSurface, pixels: [u32; 2]) -> Result<Target, String> {
+        let wl_surface = NonNull::new(layer.wl_surface().id().as_ptr().cast::<c_void>())
+            .ok_or("the layer surface has no handle")?;
+        // SAFETY: the display lives until `run` returns, and the layer surface until after
+        // the target drops in `Output`.
+        let surface = unsafe {
+            self.instance
+                .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
+                    raw_display_handle: Some(RawDisplayHandle::Wayland(WaylandDisplayHandle::new(
+                        self.display,
+                    ))),
+                    raw_window_handle: RawWindowHandle::Wayland(WaylandWindowHandle::new(
+                        wl_surface,
+                    )),
+                })
+        }
+        .map_err(|e| format!("cannot create a surface on the layer surface: {e}"))?;
+        Target::new(
+            surface,
+            &self.adapter,
+            self.device.clone(),
+            self.queue.clone(),
+            pixels,
+            &self.source,
+        )
+        .map_err(|e| e.to_string())
+    }
+
+    /// Draws each output whose compositor is ready and whose deadline has passed.
+    fn draw(&mut self, qh: &QueueHandle<Self>, now: Instant) -> Result<(), String> {
+        for output in &mut self.outputs {
+            if !output.ready || now < output.deadline {
+                continue;
+            }
+            let uniforms = Uniforms {
+                resolution: output.pixels().map(|side| side as f32),
+                mouse: [0.0; 2],
+                time: (now - self.start).as_secs_f32(),
+                delta: (now - output.last).as_secs_f32(),
+                frame: output.frames,
+            };
+            let Some(target) = &mut output.target else {
+                continue;
+            };
+            // The frame request must be in the same commit as the buffer. The present of
+            // the target makes that commit.
+            let surface = output.layer.wl_surface();
+            surface.frame(qh, FrameCallbackData(surface.clone()));
+            if target.draw(&uniforms).map_err(|e| e.to_string())? {
+                output.frames = output.frames.wrapping_add(1);
+                output.ready = false;
+            }
+            output.deadline = output.pacer.next_deadline(now);
+            output.last = now;
+        }
+        Ok(())
+    }
+
+    fn output_of(&mut self, surface: &wl_surface::WlSurface) -> Option<&mut Output> {
+        self.outputs
+            .iter_mut()
+            .find(|output| output.layer.wl_surface() == surface)
+    }
+}
+
+impl CompositorHandler for App {
+    fn scale_factor_changed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        surface: &wl_surface::WlSurface,
+        factor: i32,
+    ) {
+        let Some(output) = self.output_of(surface) else {
+            return;
+        };
+        let factor = factor.max(1);
+        output.scale = factor as u32;
+        surface.set_buffer_scale(factor);
+        let pixels = output.pixels();
+        if let Some(target) = &mut output.target {
+            target.resize(pixels);
+        }
+    }
+
+    fn transform_changed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: wl_output::Transform,
+    ) {
+    }
+
+    fn frame(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        surface: &wl_surface::WlSurface,
+        _: u32,
+    ) {
+        if let Some(output) = self.output_of(surface) {
+            output.ready = true;
+        }
+    }
+
+    fn surface_enter(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: &wl_output::WlOutput,
+    ) {
+    }
+
+    fn surface_leave(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: &wl_output::WlOutput,
+    ) {
+    }
+}
+
+impl OutputHandler for App {
+    fn output_state(&mut self) -> &mut OutputState {
+        &mut self.output_state
+    }
+
+    fn new_output(
+        &mut self,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+        wl_output: wl_output::WlOutput,
+    ) {
+        let surface = self.compositor.create_surface(qh);
+        let layer = self.layer_shell.create_layer_surface(
+            qh,
+            surface,
+            Layer::Background,
+            Some("kabe"),
+            Some(&wl_output),
+        );
+        layer.set_anchor(Anchor::all());
+        // -1: cover the full output, and do not move for the bars of other clients.
+        layer.set_exclusive_zone(-1);
+        layer.commit();
+        let now = Instant::now();
+        self.outputs.push(Output {
+            target: None,
+            layer,
+            wl_output,
+            size: [1; 2],
+            scale: 1,
+            pacer: self.pacer.clone(),
+            ready: false,
+            deadline: now,
+            last: now,
+            frames: 0,
+        });
+    }
+
+    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+
+    fn output_destroyed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        wl_output: wl_output::WlOutput,
+    ) {
+        self.outputs.retain(|output| output.wl_output != wl_output);
+    }
+}
+
+impl LayerShellHandler for App {
+    fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface) {
+        self.outputs.retain(|output| &output.layer != layer);
+    }
+
+    fn configure(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        layer: &LayerSurface,
+        configure: LayerSurfaceConfigure,
+        _: u32,
+    ) {
+        let Some(index) = self.outputs.iter().position(|o| &o.layer == layer) else {
+            return;
+        };
+        let (width, height) = configure.new_size;
+        self.outputs[index].size = [width.max(1), height.max(1)];
+        let pixels = self.outputs[index].pixels();
+        if let Some(target) = &mut self.outputs[index].target {
+            target.resize(pixels);
+            return;
+        }
+        match self.target(layer, pixels) {
+            Ok(target) => {
+                self.outputs[index].target = Some(target);
+                self.outputs[index].ready = true;
+            }
+            Err(error) => {
+                self.error.get_or_insert(error);
+            }
+        }
+    }
+}
+
+impl ProvidesRegistryState for App {
+    fn registry(&mut self) -> &mut RegistryState {
+        &mut self.registry
+    }
+    registry_handlers![OutputState];
+}
+
+delegate_registry!(App);
+delegate_dispatch2!(App);
+
+/// Draws `source` on each output until `end`.
+pub fn run(source: &str, pacer: Pacer, end: Option<Instant>) -> Result<(), String> {
+    let conn = Connection::connect_to_env()
+        .map_err(|e| format!("cannot connect to the Wayland compositor: {e}"))?;
+    let (globals, events) = registry_queue_init(&conn).map_err(|e| e.to_string())?;
+    let qh = events.handle();
+    let compositor = CompositorState::bind(&globals, &qh).map_err(|e| e.to_string())?;
+    let layer_shell = LayerShell::bind(&globals, &qh)
+        .map_err(|_| "the compositor has no wlr-layer-shell protocol")?;
+    let display = NonNull::new(conn.backend().display_ptr().cast::<c_void>())
+        .ok_or("the Wayland connection has no display handle")?;
+
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::VULKAN,
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    });
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        ..Default::default()
+    }))
+    .map_err(|e| format!("cannot find a graphics adapter: {e}"))?;
+    let (device, queue) =
+        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+            .map_err(|e| format!("cannot open the graphics adapter: {e}"))?;
+
+    let mut app = App {
+        registry: RegistryState::new(&globals),
+        output_state: OutputState::new(&globals, &qh),
+        compositor,
+        layer_shell,
+        display,
+        instance,
+        adapter,
+        device,
+        queue,
+        source: source.to_string(),
+        pacer,
+        start: Instant::now(),
+        outputs: Vec::new(),
+        error: None,
+    };
+    let mut event_loop: EventLoop<App> = EventLoop::try_new().map_err(|e| e.to_string())?;
+    WaylandSource::new(conn.clone(), events)
+        .insert(event_loop.handle())
+        .map_err(|e| e.error.to_string())?;
+
+    loop {
+        let now = Instant::now();
+        if end.is_some_and(|end| now >= end) {
+            break;
+        }
+        app.draw(&qh, now)?;
+        let wake = app
+            .outputs
+            .iter()
+            .filter(|output| output.ready)
+            .map(|output| output.deadline)
+            .chain(end)
+            .min();
+        let wait = wake.map(|wake| wake.saturating_duration_since(Instant::now()));
+        event_loop
+            .dispatch(wait, &mut app)
+            .map_err(|e| format!("lost the Wayland compositor: {e}"))?;
+        if let Some(error) = app.error.take() {
+            return Err(error);
+        }
+    }
+
+    let seconds = app.start.elapsed().as_secs_f64();
+    for (index, output) in app.outputs.iter().enumerate() {
+        let [width, height] = output.pixels();
+        println!(
+            "monitor {}: {width}x{height}, {} frames in {seconds:.1} s ({:.1} per second)",
+            index + 1,
+            output.frames,
+            f64::from(output.frames) / seconds
+        );
+    }
+    Ok(())
+}
