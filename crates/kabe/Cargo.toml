@@ -14,7 +14,5 @@ readme = "../../README.md"
 workspace = true
 
 [dependencies]
-wgpu = { version = "=30.0.2", default-features = false, features = ["dx12", "vulkan", "wgsl"] }
-
-[dev-dependencies]
 pollster = "1"
+wgpu = { version = "=30.0.2", default-features = false, features = ["std", "dx12", "vulkan", "wgsl"] }
