@@ -53,6 +53,7 @@ struct Output {
     /// No frame starts before this time.
     deadline: Instant,
     last: Instant,
+    created: Instant,
     frames: u32,
     /// The last pointer position on this output, in pixels.
     mouse: [f32; 2],
@@ -247,6 +248,7 @@ impl OutputHandler for App {
             ready: false,
             deadline: now,
             last: now,
+            created: now,
             frames: 0,
             mouse: [0.0; 2],
         });
@@ -484,9 +486,9 @@ pub fn run(source: &str, pacer: Pacer, end: Option<Instant>) -> Result<(), Strin
         }
     }
 
-    let seconds = app.start.elapsed().as_secs_f64();
     for (index, output) in app.outputs.iter().enumerate() {
         let [width, height] = output.pixels();
+        let seconds = output.created.elapsed().as_secs_f64();
         println!(
             "monitor {}: {width}x{height}, {} frames in {seconds:.1} s ({:.1} per second)",
             index + 1,
