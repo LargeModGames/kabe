@@ -12,11 +12,11 @@ use std::time::{Duration, Instant};
 use kabe::pacing::Pacer;
 
 #[cfg(target_os = "linux")]
-use wayland::run;
+use wayland::{restore, run};
 #[cfg(windows)]
 use win32::{restore, run};
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 const NO_BACKEND: &str = "this platform has no wallpaper backend yet";
 
 #[cfg(not(any(windows, target_os = "linux")))]
@@ -24,7 +24,7 @@ fn run(_source: &str, _pacer: Pacer, _end: Option<Instant>) -> Result<(), String
     Err(NO_BACKEND.to_string())
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn restore() -> Result<(), String> {
     Err(NO_BACKEND.to_string())
 }

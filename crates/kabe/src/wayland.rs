@@ -3,15 +3,19 @@
 #![allow(unsafe_code)]
 
 use std::ffi::c_void;
+use std::io::{Read, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::PathBuf;
 use std::ptr::NonNull;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use kabe::pacing::Pacer;
 use kabe::shader::Uniforms;
 use kabe::surface::Target;
 use smithay_client_toolkit::compositor::{CompositorHandler, CompositorState, FrameCallbackData};
 use smithay_client_toolkit::output::{OutputHandler, OutputState};
-use smithay_client_toolkit::reexports::calloop::EventLoop;
+use smithay_client_toolkit::reexports::calloop::generic::Generic;
+use smithay_client_toolkit::reexports::calloop::{EventLoop, Interest, Mode, PostAction};
 use smithay_client_toolkit::reexports::calloop_wayland_source::WaylandSource;
 use smithay_client_toolkit::reexports::client::globals::registry_queue_init;
 use smithay_client_toolkit::reexports::client::protocol::{wl_output, wl_surface};
@@ -23,6 +27,9 @@ use smithay_client_toolkit::shell::wlr_layer::{
 };
 use smithay_client_toolkit::{delegate_dispatch2, delegate_registry, registry_handlers};
 use wgpu::rwh::{RawDisplayHandle, RawWindowHandle, WaylandDisplayHandle, WaylandWindowHandle};
+
+/// The byte that `kabe restore` sends to the socket of a run.
+const STOP: u8 = b'q';
 
 /// One output: its layer surface, the target on that surface and its frame limit.
 struct Output {
@@ -62,6 +69,8 @@ struct App {
     pacer: Pacer,
     start: Instant,
     outputs: Vec<Output>,
+    /// Set by `kabe restore`.
+    stop: bool,
     /// The first error of an event handler. It ends the run.
     error: Option<String>,
 }
@@ -287,8 +296,17 @@ impl ProvidesRegistryState for App {
 delegate_registry!(App);
 delegate_dispatch2!(App);
 
-/// Draws `source` on each output until `end`.
+/// Draws `source` on each output until `kabe restore` or `end`.
 pub fn run(source: &str, pacer: Pacer, end: Option<Instant>) -> Result<(), String> {
+    let path = socket_path()?;
+    if UnixStream::connect(&path).is_ok() {
+        return Err("a run is active already: `kabe restore` ends it".to_string());
+    }
+    // A run that was stopped from outside leaves its socket file.
+    let _ = std::fs::remove_file(&path);
+    let listener = UnixListener::bind(&path)
+        .map_err(|e| format!("cannot listen on {}: {e}", path.display()))?;
+
     let conn = Connection::connect_to_env()
         .map_err(|e| format!("cannot connect to the Wayland compositor: {e}"))?;
     let (globals, events) = registry_queue_init(&conn).map_err(|e| e.to_string())?;
@@ -326,16 +344,33 @@ pub fn run(source: &str, pacer: Pacer, end: Option<Instant>) -> Result<(), Strin
         pacer,
         start: Instant::now(),
         outputs: Vec::new(),
+        stop: false,
         error: None,
     };
     let mut event_loop: EventLoop<App> = EventLoop::try_new().map_err(|e| e.to_string())?;
     WaylandSource::new(conn.clone(), events)
         .insert(event_loop.handle())
         .map_err(|e| e.error.to_string())?;
+    event_loop
+        .handle()
+        .insert_source(
+            Generic::new(listener, Interest::READ, Mode::Level),
+            |_, listener, app| {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let _ = stream.set_read_timeout(Some(Duration::from_millis(100)));
+                    let mut command = [0];
+                    if stream.read_exact(&mut command).is_ok() && command[0] == STOP {
+                        app.stop = true;
+                    }
+                }
+                Ok(PostAction::Continue)
+            },
+        )
+        .map_err(|e| e.error.to_string())?;
 
     loop {
         let now = Instant::now();
-        if end.is_some_and(|end| now >= end) {
+        if app.stop || end.is_some_and(|end| now >= end) {
             break;
         }
         app.draw(&qh, now)?;
@@ -365,5 +400,20 @@ pub fn run(source: &str, pacer: Pacer, end: Option<Instant>) -> Result<(), Strin
             f64::from(output.frames) / seconds
         );
     }
+    let _ = std::fs::remove_file(&path);
     Ok(())
+}
+
+/// Ends the run through its socket.
+pub fn restore() -> Result<(), String> {
+    let asked = UnixStream::connect(socket_path()?)
+        .and_then(|mut stream| stream.write_all(&[STOP]))
+        .is_ok();
+    println!("runs asked to end: {}", u8::from(asked));
+    Ok(())
+}
+
+fn socket_path() -> Result<PathBuf, String> {
+    let dir = std::env::var_os("XDG_RUNTIME_DIR").ok_or("XDG_RUNTIME_DIR is not set")?;
+    Ok(PathBuf::from(dir).join("kabe.sock"))
 }
