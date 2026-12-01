@@ -1,5 +1,8 @@
 //! The command line.
 
+use std::num::NonZeroU32;
+use std::path::PathBuf;
+
 /// What the command line asks for.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Parsed {
@@ -7,13 +10,41 @@ pub enum Parsed {
     Help,
     /// Print the version and exit.
     Version,
+    /// Draw a shader as the wallpaper.
+    Run(Run),
+    /// End a run and remove its wallpaper windows.
+    Restore,
 }
+
+/// The arguments of `kabe run`.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Run {
+    /// The WGSL file of the wallpaper shader.
+    pub shader: PathBuf,
+    /// The frame limit in frames per second.
+    pub fps: NonZeroU32,
+    /// The run ends after this many seconds.
+    pub seconds: Option<NonZeroU32>,
+}
+
+/// The frame limit when `--fps` is not given.
+pub const DEFAULT_FPS: NonZeroU32 = NonZeroU32::new(60).unwrap();
 
 /// The `--help` text.
 pub const HELP: &str = "\
 kabe: live shader wallpapers
 
-Usage: kabe [OPTIONS]
+Usage: kabe run <SHADER> [--fps N] [--seconds N]
+       kabe restore
+       kabe [OPTIONS]
+
+Commands:
+  run <SHADER>       draw a WGSL shader as the wallpaper of each monitor
+  restore            end a run and make the desktop normal again
+
+Options for run:
+      --fps N        limit the frame rate to N frames per second (default 60)
+      --seconds N    end the run after N seconds
 
 Options:
   -h, --help         print this help
@@ -22,11 +53,45 @@ Options:
 
 /// Reads the arguments after the program name.
 pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Parsed, String> {
-    match args.into_iter().next().as_deref() {
+    let mut args = args.into_iter();
+    match args.next().as_deref() {
         None | Some("-h" | "--help") => Ok(Parsed::Help),
         Some("-V" | "--version") => Ok(Parsed::Version),
+        Some("run") => parse_run(args),
+        Some("restore") => match args.next() {
+            None => Ok(Parsed::Restore),
+            Some(other) => Err(format!("unknown argument {other}")),
+        },
         Some(other) => Err(format!("unknown argument {other}")),
     }
+}
+
+fn parse_run(mut args: impl Iterator<Item = String>) -> Result<Parsed, String> {
+    let mut shader = None;
+    let mut fps = DEFAULT_FPS;
+    let mut seconds = None;
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--fps" => fps = positive(&mut args, "--fps")?,
+            "--seconds" => seconds = Some(positive(&mut args, "--seconds")?),
+            _ if arg.starts_with('-') || shader.is_some() => {
+                return Err(format!("unknown argument {arg}"));
+            }
+            _ => shader = Some(PathBuf::from(arg)),
+        }
+    }
+    let shader = shader.ok_or("run needs a shader file")?;
+    Ok(Parsed::Run(Run {
+        shader,
+        fps,
+        seconds,
+    }))
+}
+
+fn positive(args: &mut impl Iterator<Item = String>, name: &str) -> Result<NonZeroU32, String> {
+    args.next()
+        .and_then(|value| value.parse().ok())
+        .ok_or_else(|| format!("{name} needs a whole number above zero"))
 }
 
 #[cfg(test)]
@@ -35,6 +100,14 @@ mod tests {
 
     fn parse_strs(args: &[&str]) -> Result<Parsed, String> {
         parse(args.iter().map(|s| s.to_string()))
+    }
+
+    fn run(shader: &str, fps: u32, seconds: Option<u32>) -> Result<Parsed, String> {
+        Ok(Parsed::Run(Run {
+            shader: PathBuf::from(shader),
+            fps: NonZeroU32::new(fps).unwrap(),
+            seconds: seconds.map(|s| NonZeroU32::new(s).unwrap()),
+        }))
     }
 
     #[test]
@@ -60,8 +133,73 @@ mod tests {
 
     #[test]
     fn help_names_every_flag() {
-        for text in ["-h", "--help", "-V", "--version"] {
+        for text in [
+            "-h",
+            "--help",
+            "-V",
+            "--version",
+            "run",
+            "restore",
+            "--fps",
+            "--seconds",
+        ] {
             assert!(HELP.contains(text), "{text}");
         }
+    }
+
+    #[test]
+    fn run_reads_the_shader_with_the_default_limit() {
+        assert_eq!(parse_strs(&["run", "a.wgsl"]), run("a.wgsl", 60, None));
+    }
+
+    #[test]
+    fn run_reads_its_options_before_and_after_the_shader() {
+        assert_eq!(
+            parse_strs(&["run", "--fps", "30", "a.wgsl", "--seconds", "5"]),
+            run("a.wgsl", 30, Some(5))
+        );
+    }
+
+    #[test]
+    fn run_without_a_shader_is_an_error() {
+        assert_eq!(
+            parse_strs(&["run", "--fps", "30"]),
+            Err("run needs a shader file".to_string())
+        );
+    }
+
+    #[test]
+    fn run_rejects_a_number_that_is_not_above_zero() {
+        for value in ["0", "-1", "1.5", "fast"] {
+            assert_eq!(
+                parse_strs(&["run", "a.wgsl", "--fps", value]),
+                Err("--fps needs a whole number above zero".to_string())
+            );
+        }
+        assert_eq!(
+            parse_strs(&["run", "a.wgsl", "--seconds"]),
+            Err("--seconds needs a whole number above zero".to_string())
+        );
+    }
+
+    #[test]
+    fn run_rejects_a_second_shader_and_an_unknown_option() {
+        assert_eq!(
+            parse_strs(&["run", "a.wgsl", "b.wgsl"]),
+            Err("unknown argument b.wgsl".to_string())
+        );
+        assert_eq!(
+            parse_strs(&["run", "a.wgsl", "--nope"]),
+            Err("unknown argument --nope".to_string())
+        );
+    }
+
+    #[test]
+    fn restore_takes_no_argument() {
+        assert_eq!(parse_strs(&["restore"]), Ok(Parsed::Restore));
+        assert_eq!(
+            parse_strs(&["restore", "now"]),
+            Err("unknown argument now".to_string())
+        );
     }
 }

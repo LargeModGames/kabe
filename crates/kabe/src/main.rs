@@ -3,6 +3,19 @@
 mod args;
 
 use std::process::ExitCode;
+use std::time::{Duration, Instant};
+
+use kabe::pacing::Pacer;
+
+const NO_BACKEND: &str = "this platform has no wallpaper backend yet";
+
+fn run(_source: &str, _pacer: Pacer, _end: Option<Instant>) -> Result<(), String> {
+    Err(NO_BACKEND.to_string())
+}
+
+fn restore() -> Result<(), String> {
+    Err(NO_BACKEND.to_string())
+}
 
 fn main() -> ExitCode {
     match args::parse(std::env::args().skip(1)) {
@@ -14,9 +27,32 @@ fn main() -> ExitCode {
             println!("kabe {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
+        Ok(args::Parsed::Run(options)) => finish(run_shader(&options)),
+        Ok(args::Parsed::Restore) => finish(restore()),
         Err(message) => {
             eprintln!("kabe: {message}\n\n{}", args::HELP);
             ExitCode::from(2)
+        }
+    }
+}
+
+fn run_shader(options: &args::Run) -> Result<(), String> {
+    let path = options.shader.display();
+    let source =
+        std::fs::read_to_string(&options.shader).map_err(|e| format!("cannot read {path}: {e}"))?;
+    kabe::shader::validate(&source).map_err(|e| format!("{path}: {e}"))?;
+    let end = options
+        .seconds
+        .map(|seconds| Instant::now() + Duration::from_secs(seconds.get().into()));
+    run(&source, Pacer::new(options.fps), end)
+}
+
+fn finish(result: Result<(), String>) -> ExitCode {
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("kabe: {message}");
+            ExitCode::FAILURE
         }
     }
 }
