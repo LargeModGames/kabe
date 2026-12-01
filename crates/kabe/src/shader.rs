@@ -1,6 +1,7 @@
 //! Contract between kabe and a wallpaper shader.
 
 use std::fmt;
+use std::path::Path;
 use std::time::Duration;
 
 use wgpu::naga;
@@ -16,6 +17,16 @@ pub enum Language {
 }
 
 impl Language {
+    /// The language that the extension of `path` names: `.wgsl`, `.glsl` or `.frag`.
+    #[must_use]
+    pub fn from_path(path: &Path) -> Option<Self> {
+        match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+            "wgsl" => Some(Self::Wgsl),
+            "glsl" | "frag" => Some(Self::Glsl),
+            _ => None,
+        }
+    }
+
     /// The kabe text before and after the user text.
     fn frame(self) -> (&'static str, &'static str) {
         match self {
@@ -311,6 +322,17 @@ mod tests {
         expected[24..28].copy_from_slice(&42_u32.to_le_bytes());
         expected[28..32].copy_from_slice(&[0, 0, 0, 0]);
         assert_eq!(packed, expected);
+    }
+
+    #[test]
+    fn language_comes_from_the_file_extension() {
+        let language = |path: &str| Language::from_path(Path::new(path));
+        assert_eq!(language("a.wgsl"), Some(Language::Wgsl));
+        assert_eq!(language("some.dir/a.glsl"), Some(Language::Glsl));
+        assert_eq!(language("a.FRAG"), Some(Language::Glsl));
+        for other in ["a.txt", "a", "glsl", ".glsl", "a.glsl.bak"] {
+            assert_eq!(language(other), None, "{other}");
+        }
     }
 
     #[test]

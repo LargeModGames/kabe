@@ -10,7 +10,7 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use kabe::pacing::Pacer;
-use kabe::shader::Source;
+use kabe::shader::{Language, Source};
 
 #[cfg(target_os = "linux")]
 use wayland::{restore, run};
@@ -51,9 +51,15 @@ fn main() -> ExitCode {
 
 fn run_shader(options: &args::Run) -> Result<(), String> {
     let path = options.shader.display();
+    let language = Language::from_path(&options.shader).ok_or_else(|| {
+        format!("cannot tell the language of {path}: the name must end in .wgsl, .glsl or .frag")
+    })?;
     let text =
         std::fs::read_to_string(&options.shader).map_err(|e| format!("cannot read {path}: {e}"))?;
-    let source = Source::wgsl(&text);
+    let source = Source {
+        language,
+        text: &text,
+    };
     kabe::shader::validate(source).map_err(|e| format!("{path}: {e}"))?;
     let end = options
         .seconds

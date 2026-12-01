@@ -19,7 +19,7 @@ pub enum Parsed {
 /// The arguments of `kabe run`.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Run {
-    /// The WGSL file of the wallpaper shader.
+    /// The file of the wallpaper shader.
     pub shader: PathBuf,
     /// The frame limit in frames per second.
     pub fps: NonZeroU32,
@@ -39,7 +39,8 @@ Usage: kabe run <SHADER> [--fps N] [--seconds N]
        kabe [OPTIONS]
 
 Commands:
-  run <SHADER>       draw a WGSL shader as the wallpaper of each monitor
+  run <SHADER>       draw a shader as the wallpaper of each monitor:
+                     WGSL (.wgsl), or GLSL in the Shadertoy form (.glsl, .frag)
   restore            end a run and make the desktop normal again
 
 Options for run:
