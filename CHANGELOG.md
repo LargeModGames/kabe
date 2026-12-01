@@ -5,3 +5,9 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+### Added
+
+- `kabe run <shader>` draws a WGSL shader as the wallpaper of each monitor on Windows,
+  behind the desktop icons, with a frame limit (`--fps`).
+- `kabe restore` ends a run from another terminal.
