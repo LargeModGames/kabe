@@ -12,3 +12,9 @@ readme = "../../README.md"
 
 [lints]
 workspace = true
+
+[dependencies]
+wgpu = { version = "=30.0.2", default-features = false, features = ["dx12", "vulkan", "wgsl"] }
+
+[dev-dependencies]
+pollster = "1"
