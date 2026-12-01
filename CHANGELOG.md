@@ -11,3 +11,6 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
 - `kabe run <shader>` draws a WGSL shader as the wallpaper of each monitor on Windows,
   behind the desktop icons, with a frame limit (`--fps`).
 - `kabe restore` ends a run from another terminal.
+- `kabe run` and `kabe restore` work on Wayland compositors with `wlr-layer-shell`. The
+  shader draws on the background layer of each monitor, and a monitor that is slower
+  than the frame limit draws at its own rate.

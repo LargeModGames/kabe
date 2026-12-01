@@ -5,8 +5,8 @@ Live shader wallpapers for Windows and Linux. *Kabe* (壁) is Japanese for "wall
 kabe draws a GPU shader as your desktop wallpaper: behind the desktop icons on Windows,
 and on the background layer of Wayland compositors that have `wlr-layer-shell`.
 
-> **Status:** early development. On Windows, `kabe run` draws a WGSL shader behind the
-> desktop icons of each monitor. Linux has no backend yet.
+> **Status:** early development. `kabe run` draws a WGSL shader as the wallpaper of each
+> monitor on Windows and on Wayland compositors with `wlr-layer-shell`.
 
 ## Plan for the first version
 
@@ -23,15 +23,24 @@ and on the background layer of Wayland compositors that have `wlr-layer-shell`.
 cargo build --release
 ```
 
+On Linux, the build needs the Wayland client library (the package `wayland` on Arch).
+
 ## Run
 
-On Windows 11 (24H2 or newer):
+On Windows 11 (24H2 or newer), or on a Wayland compositor with `wlr-layer-shell`:
 
 ```
 kabe run <shader.wgsl> [--fps N]
 ```
 
 Ctrl+C ends the run. `kabe restore` in another terminal ends it too.
+
+On Wayland:
+
+- A monitor that is slower than the frame limit draws at its own rate.
+- `kabe.mouse` follows the pointer only where no window covers the wallpaper.
+- Stop other wallpaper programs first. A surface of another program on the background
+  layer can cover the shader.
 
 A wallpaper shader is a WGSL file that defines `main_image`. It reads the uniform block
 `kabe`:
