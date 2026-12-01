@@ -50,7 +50,7 @@ This file says where kabe is going. It is a direction, not a plan with dates.
 | Feature | State |
 | --- | --- |
 | Windows support | Done |
-| Native Linux support (Wayland) | In work |
+| Native Linux support (Wayland) | Done (tested on Hyprland) |
 | Open source (GPL-3.0) | Yes |
 | Standalone WGSL shaders | Done |
 | CLI control | Done (`kabe run`, `kabe restore`), more commands planned |
