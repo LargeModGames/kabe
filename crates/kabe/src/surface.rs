@@ -1,7 +1,7 @@
 //! The surface of one output and the renderer that draws on it.
 
 use crate::render::{RenderError, Renderer};
-use crate::shader::Uniforms;
+use crate::shader::{Source, Uniforms};
 
 /// A configured surface with a renderer for its format.
 #[derive(Debug)]
@@ -14,14 +14,14 @@ pub struct Target {
 }
 
 impl Target {
-    /// Configures `surface` for `size` in pixels and builds a renderer for `user_source`.
+    /// Configures `surface` for `size` in pixels and builds a renderer for `source`.
     pub fn new(
         surface: wgpu::Surface<'static>,
         adapter: &wgpu::Adapter,
         device: wgpu::Device,
         queue: wgpu::Queue,
         size: [u32; 2],
-        user_source: &str,
+        source: Source<'_>,
     ) -> Result<Self, RenderError> {
         let mut config = surface
             .get_default_config(adapter, size[0], size[1])
@@ -33,7 +33,7 @@ impl Target {
         }
         config.present_mode = wgpu::PresentMode::Fifo;
         surface.configure(&device, &config);
-        let renderer = Renderer::new(device.clone(), queue.clone(), config.format, user_source)?;
+        let renderer = Renderer::new(device.clone(), queue.clone(), config.format, source)?;
         Ok(Self {
             surface,
             config,

@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use kabe::pacing::Pacer;
-use kabe::shader::{Uniforms, wrapped_time};
+use kabe::shader::{Source, Uniforms, wrapped_time};
 use kabe::surface::Target;
 use wgpu::rwh::{RawDisplayHandle, RawWindowHandle, Win32WindowHandle, WindowsDisplayHandle};
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -61,7 +61,7 @@ impl Output {
         queue: &wgpu::Queue,
         module: HINSTANCE,
         window: Window,
-        source: &str,
+        source: Source<'_>,
     ) -> Result<Output, String> {
         let hwnd = NonZeroIsize::new(window.hwnd.0 as isize).ok_or("the window has no handle")?;
         let mut handle = Win32WindowHandle::new(hwnd);
@@ -106,7 +106,7 @@ impl Output {
 }
 
 /// Draws `source` on each monitor until Ctrl+C, `kabe restore` or `end`.
-pub fn run(source: &str, mut pacer: Pacer, end: Option<Instant>) -> Result<(), String> {
+pub fn run(source: Source<'_>, mut pacer: Pacer, end: Option<Instant>) -> Result<(), String> {
     let progman = find_progman()?;
     unsafe {
         SendMessageTimeoutW(

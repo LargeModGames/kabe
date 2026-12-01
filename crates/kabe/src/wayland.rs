@@ -10,7 +10,7 @@ use std::ptr::NonNull;
 use std::time::{Duration, Instant};
 
 use kabe::pacing::Pacer;
-use kabe::shader::{Uniforms, wrapped_time};
+use kabe::shader::{Language, Source, Uniforms, wrapped_time};
 use kabe::surface::Target;
 use smithay_client_toolkit::compositor::{CompositorHandler, CompositorState, FrameCallbackData};
 use smithay_client_toolkit::output::{OutputHandler, OutputState};
@@ -78,6 +78,7 @@ struct App {
     adapter: wgpu::Adapter,
     device: wgpu::Device,
     queue: wgpu::Queue,
+    language: Language,
     source: String,
     pacer: Pacer,
     start: Instant,
@@ -112,7 +113,10 @@ impl App {
             self.device.clone(),
             self.queue.clone(),
             pixels,
-            &self.source,
+            Source {
+                language: self.language,
+                text: &self.source,
+            },
         )
         .map_err(|e| e.to_string())
     }
@@ -389,7 +393,7 @@ delegate_registry!(App);
 delegate_dispatch2!(App);
 
 /// Draws `source` on each output until `kabe restore` or `end`.
-pub fn run(source: &str, pacer: Pacer, end: Option<Instant>) -> Result<(), String> {
+pub fn run(source: Source<'_>, pacer: Pacer, end: Option<Instant>) -> Result<(), String> {
     let path = socket_path()?;
     if UnixStream::connect(&path).is_ok() {
         return Err("a run is active already: `kabe restore` ends it".to_string());
@@ -436,7 +440,8 @@ pub fn run(source: &str, pacer: Pacer, end: Option<Instant>) -> Result<(), Strin
         adapter,
         device,
         queue,
-        source: source.to_string(),
+        language: source.language,
+        source: source.text.to_string(),
         pacer,
         start: Instant::now(),
         outputs: Vec::new(),

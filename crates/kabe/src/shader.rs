@@ -30,16 +30,60 @@ impl Language {
             Self::Glsl => "void mainImage(out vec4 fragColor, in vec2 fragCoord)",
         }
     }
+
+    /// Name of the fragment entry point in the text from [`build`].
+    #[must_use]
+    pub fn fragment_entry(self) -> &'static str {
+        match self {
+            Self::Wgsl => "kabe_fs",
+            Self::Glsl => "main",
+        }
+    }
+}
+
+/// The text of a wallpaper shader and its language.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Source<'a> {
+    /// The language of `text`.
+    pub language: Language,
+    /// The shader as its author wrote it.
+    pub text: &'a str,
+}
+
+impl<'a> Source<'a> {
+    /// A WGSL shader.
+    #[must_use]
+    pub fn wgsl(text: &'a str) -> Self {
+        Self {
+            language: Language::Wgsl,
+            text,
+        }
+    }
+
+    /// A GLSL shader in the Shadertoy form.
+    #[must_use]
+    pub fn glsl(text: &'a str) -> Self {
+        Self {
+            language: Language::Glsl,
+            text,
+        }
+    }
 }
 
 /// Byte size of the packed `struct Kabe` uniform buffer.
 pub const UNIFORM_SIZE: usize = 32;
 
-/// Vertex entry point name defined in [`PRELUDE`].
+/// Vertex entry point name defined in [`VERTEX_WGSL`].
 pub const VERTEX_ENTRY: &str = "kabe_vs";
 
-/// Fragment entry point name defined in [`PRELUDE`].
-pub const FRAGMENT_ENTRY: &str = "kabe_fs";
+/// WGSL vertex shader of every wallpaper: one triangle that covers the target.
+pub const VERTEX_WGSL: &str = "\
+@vertex
+fn kabe_vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
+    return vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0);
+}
+";
 
 /// WGSL prelude prepended to every WGSL wallpaper shader.
 pub const PRELUDE: &str = "\
@@ -52,12 +96,6 @@ struct Kabe {
 }
 
 @group(0) @binding(0) var<uniform> kabe: Kabe;
-
-@vertex
-fn kabe_vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
-    let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
-    return vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0);
-}
 
 @fragment
 fn kabe_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
@@ -149,11 +187,11 @@ impl fmt::Display for ShaderError {
 
 impl std::error::Error for ShaderError {}
 
-/// Puts the kabe text of `language` around the user wallpaper shader text.
+/// Puts the kabe text of its language around the user wallpaper shader text.
 #[must_use]
-pub fn build(language: Language, user_source: &str) -> String {
-    let (prelude, postlude) = language.frame();
-    [prelude, user_source, postlude].concat()
+pub fn build(source: Source<'_>) -> String {
+    let (prelude, postlude) = source.language.frame();
+    [prelude, source.text, postlude].concat()
 }
 
 /// Packs uniform values into the 32-byte WGSL layout of `struct Kabe`.
@@ -171,10 +209,11 @@ pub fn pack_uniforms(uniforms: &Uniforms) -> [u8; UNIFORM_SIZE] {
 }
 
 /// Parses and validates a wallpaper shader with naga, reporting user line numbers.
-pub fn validate(language: Language, user_source: &str) -> Result<(), ShaderError> {
-    let combined = build(language, user_source);
+pub fn validate(source: Source<'_>) -> Result<(), ShaderError> {
+    let language = source.language;
+    let combined = build(source);
     let before = line_breaks(language.frame().0);
-    let user_lines = before + 1..=before + 1 + line_breaks(user_source);
+    let user_lines = before + 1..=before + 1 + line_breaks(source.text);
     let user_loc = |span: naga::Span| {
         if !span.is_defined() {
             return None;
@@ -292,7 +331,7 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
     return vec4<f32>(uv.x, m.y, sin(kabe.time) + blink, 1.0);
 }
 ";
-        assert_eq!(validate(Language::Wgsl, source), Ok(()));
+        assert_eq!(validate(Source::wgsl(source)), Ok(()));
     }
 
     #[test]
@@ -304,7 +343,7 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
     return vec4<f32>(uv, 0.0, 1.0);
 }
 ";
-        let err = validate(Language::Wgsl, source).unwrap_err();
+        let err = validate(Source::wgsl(source)).unwrap_err();
         assert_eq!(err.line, Some(3));
         assert!(err.to_string().contains("line 3"), "{err}");
     }
@@ -319,7 +358,7 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
     return vec4<f32>(wrong, 0.0, 0.0, 1.0);
 }
 ";
-        let err = validate(Language::Wgsl, source).unwrap_err();
+        let err = validate(Source::wgsl(source)).unwrap_err();
         assert_eq!(err.line, Some(4));
         assert!(err.to_string().contains("line 4"), "{err}");
     }
@@ -332,14 +371,14 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
     return vec3<f32>(uv, 0.0);
 }
 ";
-        let err = validate(Language::Wgsl, source).unwrap_err();
+        let err = validate(Source::wgsl(source)).unwrap_err();
         assert_eq!(err.line, Some(3));
         assert!(err.to_string().contains("line 3"), "{err}");
     }
 
     #[test]
     fn missing_main_image_fails_with_the_required_signature() {
-        let err = validate(Language::Wgsl, "").unwrap_err();
+        let err = validate(Source::wgsl("")).unwrap_err();
         assert_eq!(err.line, None);
         assert!(
             err.to_string()
@@ -357,7 +396,7 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
             "fn main_image(frag_coord: vec2<f32>) { let _u = frag_coord; }",
         ];
         for source in cases {
-            let err = validate(Language::Wgsl, source).unwrap_err();
+            let err = validate(Source::wgsl(source)).unwrap_err();
             assert_eq!(err.line, None, "{source} -> {err}");
             assert!(
                 err.to_string()
@@ -378,7 +417,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
 
     #[test]
     fn valid_glsl_shader_using_the_shadertoy_inputs_passes_validation() {
-        assert_eq!(validate(Language::Glsl, GLSL_VALID), Ok(()));
+        assert_eq!(validate(Source::glsl(GLSL_VALID)), Ok(()));
     }
 
     #[test]
@@ -390,7 +429,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     fragColor = vec4(uv, 0.0, 1.0);
 }
 ";
-        let err = validate(Language::Glsl, source).unwrap_err();
+        let err = validate(Source::glsl(source)).unwrap_err();
         assert_eq!(err.line, Some(3));
         assert!(err.to_string().contains("line 3"), "{err}");
     }
@@ -405,7 +444,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     fragColor = vec4(wrong, 0.0, 1.0);
 }
 ";
-        let err = validate(Language::Glsl, source).unwrap_err();
+        let err = validate(Source::glsl(source)).unwrap_err();
         assert_eq!(err.line, Some(4));
         assert!(err.to_string().contains("line 4"), "{err}");
     }
@@ -417,7 +456,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     fragColor = texture(iChannel0, fragCoord / iResolution.xy);
 }
 ";
-        let err = validate(Language::Glsl, source).unwrap_err();
+        let err = validate(Source::glsl(source)).unwrap_err();
         assert_eq!(err.line, Some(2));
         assert!(err.to_string().contains("iChannel0"), "{err}");
     }
@@ -430,7 +469,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
             "void mainImage(out vec3 fragColor, in vec2 fragCoord) { fragColor = vec3(fragCoord, 0.0); }",
         ];
         for source in cases {
-            let err = validate(Language::Glsl, source).unwrap_err();
+            let err = validate(Source::glsl(source)).unwrap_err();
             assert_eq!(err.line, None, "{source} -> {err}");
             assert!(
                 err.to_string()
@@ -457,11 +496,11 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
                 .unwrap()
         }
         let wgsl = "fn main_image(p: vec2<f32>) -> vec4<f32> { return vec4<f32>(p, 0.0, 1.0); }";
-        let wgsl = naga::front::wgsl::parse_str(&build(Language::Wgsl, wgsl)).unwrap();
+        let wgsl = naga::front::wgsl::parse_str(&build(Source::wgsl(wgsl))).unwrap();
         let glsl = naga::front::glsl::Frontend::default()
             .parse(
                 &naga::ShaderStage::Fragment.into(),
-                &build(Language::Glsl, GLSL_VALID),
+                &build(Source::glsl(GLSL_VALID)),
             )
             .unwrap();
         let expected = (vec![0, 8, 16, 20, 24], UNIFORM_SIZE as u32);

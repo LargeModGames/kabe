@@ -3,12 +3,12 @@
 use std::fmt;
 use std::num::NonZeroU64;
 
-use crate::shader::{self, Language, ShaderError, Uniforms};
+use crate::shader::{self, Language, ShaderError, Source, Uniforms};
 
 /// Error returned when creating, updating, or running a renderer fails.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RenderError {
-    /// The wallpaper shader failed WGSL parsing or validation.
+    /// The wallpaper shader failed parsing or validation.
     Shader(ShaderError),
     /// The GPU backend rejected the shader module or render pipeline.
     Pipeline(String),
@@ -72,10 +72,9 @@ impl Renderer {
         device: wgpu::Device,
         queue: wgpu::Queue,
         format: wgpu::TextureFormat,
-        user_source: &str,
+        source: Source<'_>,
     ) -> Result<Self, RenderError> {
-        shader::validate(Language::Wgsl, user_source)?;
-        let wgsl = shader::build(Language::Wgsl, user_source);
+        shader::validate(source)?;
 
         let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("kabe-uniforms"),
@@ -109,7 +108,7 @@ impl Renderer {
             bind_group_layouts: &[Some(&bind_group_layout)],
             immediate_size: 0,
         });
-        let pipeline = create_pipeline(&device, &pipeline_layout, format, &wgsl)?;
+        let pipeline = create_pipeline(&device, &pipeline_layout, format, source)?;
 
         Ok(Self {
             device,
@@ -123,10 +122,9 @@ impl Renderer {
     }
 
     /// Replaces the active wallpaper shader after validating the new source.
-    pub fn set_shader(&mut self, user_source: &str) -> Result<(), RenderError> {
-        shader::validate(Language::Wgsl, user_source)?;
-        let wgsl = shader::build(Language::Wgsl, user_source);
-        self.pipeline = create_pipeline(&self.device, &self.pipeline_layout, self.format, &wgsl)?;
+    pub fn set_shader(&mut self, source: Source<'_>) -> Result<(), RenderError> {
+        shader::validate(source)?;
+        self.pipeline = create_pipeline(&self.device, &self.pipeline_layout, self.format, source)?;
         Ok(())
     }
 
@@ -183,21 +181,33 @@ fn create_pipeline(
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,
     format: wgpu::TextureFormat,
-    wgsl: &str,
+    source: Source<'_>,
 ) -> Result<wgpu::RenderPipeline, RenderError> {
+    let text = shader::build(source).into();
     let oom_scope = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
     let internal_scope = device.push_error_scope(wgpu::ErrorFilter::Internal);
     let validation_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
 
-    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+    let vertex = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("kabe-vertex"),
+        source: wgpu::ShaderSource::Wgsl(shader::VERTEX_WGSL.into()),
+    });
+    let fragment = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("kabe-shader"),
-        source: wgpu::ShaderSource::Wgsl(wgsl.into()),
+        source: match source.language {
+            Language::Wgsl => wgpu::ShaderSource::Wgsl(text),
+            Language::Glsl => wgpu::ShaderSource::Glsl {
+                shader: text,
+                stage: wgpu::naga::ShaderStage::Fragment,
+                defines: &[],
+            },
+        },
     });
     let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("kabe-pipeline"),
         layout: Some(layout),
         vertex: wgpu::VertexState {
-            module: &module,
+            module: &vertex,
             entry_point: Some(shader::VERTEX_ENTRY),
             compilation_options: wgpu::PipelineCompilationOptions::default(),
             buffers: &[],
@@ -206,8 +216,8 @@ fn create_pipeline(
         depth_stencil: None,
         multisample: wgpu::MultisampleState::default(),
         fragment: Some(wgpu::FragmentState {
-            module: &module,
-            entry_point: Some(shader::FRAGMENT_ENTRY),
+            module: &fragment,
+            entry_point: Some(source.language.fragment_entry()),
             compilation_options: wgpu::PipelineCompilationOptions::default(),
             targets: &[Some(format.into())],
         }),
@@ -358,8 +368,13 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
 }
 ";
         let format = wgpu::TextureFormat::Rgba8Unorm;
-        let renderer =
-            Renderer::new(gpu.device.clone(), gpu.queue.clone(), format, source).unwrap();
+        let renderer = Renderer::new(
+            gpu.device.clone(),
+            gpu.queue.clone(),
+            format,
+            Source::wgsl(source),
+        )
+        .unwrap();
         assert_eq!(renderer.format(), format);
 
         let texture = create_offscreen_texture(&gpu.device, 4, 4, format);
@@ -397,8 +412,13 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
 }
 ";
         let format = wgpu::TextureFormat::Rgba8Unorm;
-        let renderer =
-            Renderer::new(gpu.device.clone(), gpu.queue.clone(), format, source).unwrap();
+        let renderer = Renderer::new(
+            gpu.device.clone(),
+            gpu.queue.clone(),
+            format,
+            Source::wgsl(source),
+        )
+        .unwrap();
         let texture = create_offscreen_texture(&gpu.device, 2, 2, format);
         let uniforms = Uniforms {
             resolution: [64.0, 32.0],
@@ -429,7 +449,7 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
             gpu.device.clone(),
             gpu.queue.clone(),
             wgpu::TextureFormat::Rgba8Unorm,
-            source,
+            Source::wgsl(source),
         )
         .unwrap();
         let wrong_texture =
@@ -463,10 +483,17 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
 }
 ";
         let format = wgpu::TextureFormat::Rgba8Unorm;
-        let mut renderer =
-            Renderer::new(gpu.device.clone(), gpu.queue.clone(), format, valid).unwrap();
+        let mut renderer = Renderer::new(
+            gpu.device.clone(),
+            gpu.queue.clone(),
+            format,
+            Source::wgsl(valid),
+        )
+        .unwrap();
         let err = renderer
-            .set_shader("fn main_image(frag_coord: vec2<f32>) -> vec4<f32> { return ; }")
+            .set_shader(Source::wgsl(
+                "fn main_image(frag_coord: vec2<f32>) -> vec4<f32> { return ; }",
+            ))
             .unwrap_err();
         assert!(matches!(err, RenderError::Shader(shader_err) if shader_err.line == Some(1)));
 
@@ -496,8 +523,13 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
 }
 ";
         let format = wgpu::TextureFormat::Rgba8Unorm;
-        let new_err = Renderer::new(gpu.device.clone(), gpu.queue.clone(), format, extra_binding)
-            .unwrap_err();
+        let new_err = Renderer::new(
+            gpu.device.clone(),
+            gpu.queue.clone(),
+            format,
+            Source::wgsl(extra_binding),
+        )
+        .unwrap_err();
         assert!(matches!(new_err, RenderError::Pipeline(_)), "{new_err}");
 
         let valid = "\
@@ -506,9 +538,16 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
     return vec4<f32>(0.0, 0.0, 1.0, 1.0);
 }
 ";
-        let mut renderer =
-            Renderer::new(gpu.device.clone(), gpu.queue.clone(), format, valid).unwrap();
-        let set_err = renderer.set_shader(extra_binding).unwrap_err();
+        let mut renderer = Renderer::new(
+            gpu.device.clone(),
+            gpu.queue.clone(),
+            format,
+            Source::wgsl(valid),
+        )
+        .unwrap();
+        let set_err = renderer
+            .set_shader(Source::wgsl(extra_binding))
+            .unwrap_err();
         assert!(matches!(set_err, RenderError::Pipeline(_)), "{set_err}");
 
         let texture = create_offscreen_texture(&gpu.device, 2, 2, format);
@@ -522,5 +561,139 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
         renderer.render(&texture, &uniforms).unwrap();
         let pixels = read_rgba8_pixels(&gpu.device, &gpu.queue, &texture);
         assert_eq!(pixels, vec![[0, 0, 255, 255]; 4]);
+    }
+
+    /// Draws `glsl` into a new texture of `size` and returns its pixels, top row first.
+    fn draw_glsl(gpu: &TestGpu, glsl: &str, size: [u32; 2], uniforms: &Uniforms) -> Vec<[u8; 4]> {
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let renderer = Renderer::new(
+            gpu.device.clone(),
+            gpu.queue.clone(),
+            format,
+            Source::glsl(glsl),
+        )
+        .unwrap();
+        let texture = create_offscreen_texture(&gpu.device, size[0], size[1], format);
+        renderer.render(&texture, uniforms).unwrap();
+        read_rgba8_pixels(&gpu.device, &gpu.queue, &texture)
+    }
+
+    #[test]
+    fn glsl_shader_draws_its_colour_opaque() {
+        let Some(gpu) = shared_gpu() else {
+            eprintln!("skipping GPU GLSL colour test: no compatible adapter found");
+            return;
+        };
+        let source = "\
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    fragColor = vec4(0.2, 0.4, 0.6, 0.0);
+}
+";
+        let uniforms = Uniforms {
+            resolution: [2.0, 2.0],
+            mouse: [0.0, 0.0],
+            time: 0.0,
+            delta: 0.0,
+            frame: 0,
+        };
+        let pixels = draw_glsl(&gpu, source, [2, 2], &uniforms);
+        assert_eq!(pixels, vec![[51, 102, 153, 255]; 4]);
+    }
+
+    #[test]
+    fn glsl_frag_coord_has_its_origin_at_the_bottom_left() {
+        let Some(gpu) = shared_gpu() else {
+            eprintln!("skipping GPU GLSL origin test: no compatible adapter found");
+            return;
+        };
+        let source = "\
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    fragColor = vec4(fragCoord / iResolution.xy, 0.0, 1.0);
+}
+";
+        let uniforms = Uniforms {
+            resolution: [2.0, 4.0],
+            mouse: [0.0, 0.0],
+            time: 0.0,
+            delta: 0.0,
+            frame: 0,
+        };
+        let pixels = draw_glsl(&gpu, source, [2, 4], &uniforms);
+        let expected: Vec<[u8; 4]> = [223, 159, 96, 32]
+            .into_iter()
+            .flat_map(|green| [[64, green, 0, 255], [191, green, 0, 255]])
+            .collect();
+        assert_eq!(pixels, expected);
+    }
+
+    #[test]
+    fn glsl_inputs_carry_the_uniform_values() {
+        let Some(gpu) = shared_gpu() else {
+            eprintln!("skipping GPU GLSL input test: no compatible adapter found");
+            return;
+        };
+        let source = "\
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    vec3 color = vec3(iTime, iTimeDelta, float(iFrame) / 255.0);
+    if (fragCoord.x < 1.0) {
+        color = vec3(iResolution.xy / 255.0, iResolution.z);
+    } else if (fragCoord.x < 2.0) {
+        color = vec3(iMouse.xy / 255.0, iMouse.z + iMouse.w);
+    }
+    fragColor = vec4(color, 1.0);
+}
+";
+        let uniforms = Uniforms {
+            resolution: [64.0, 32.0],
+            mouse: [10.0, 12.0],
+            time: 0.2,
+            delta: 0.4,
+            frame: 200,
+        };
+        let pixels = draw_glsl(&gpu, source, [3, 1], &uniforms);
+        assert_eq!(
+            pixels,
+            vec![[64, 32, 255, 255], [10, 20, 0, 255], [51, 102, 200, 255]]
+        );
+    }
+
+    #[test]
+    fn set_shader_changes_the_language() {
+        let Some(gpu) = shared_gpu() else {
+            eprintln!("skipping GPU language change test: no compatible adapter found");
+            return;
+        };
+        let wgsl = "\
+fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
+    let _unused = frag_coord;
+    return vec4<f32>(1.0, 0.0, 0.0, 1.0);
+}
+";
+        let glsl = "\
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    fragColor = vec4(0.0, 1.0, 0.0, 1.0);
+}
+";
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let mut renderer = Renderer::new(
+            gpu.device.clone(),
+            gpu.queue.clone(),
+            format,
+            Source::wgsl(wgsl),
+        )
+        .unwrap();
+        renderer.set_shader(Source::glsl(glsl)).unwrap();
+
+        let texture = create_offscreen_texture(&gpu.device, 2, 2, format);
+        let uniforms = Uniforms {
+            resolution: [2.0, 2.0],
+            mouse: [0.0, 0.0],
+            time: 0.0,
+            delta: 0.0,
+            frame: 0,
+        };
+        renderer.render(&texture, &uniforms).unwrap();
+        let pixels = read_rgba8_pixels(&gpu.device, &gpu.queue, &texture);
+        assert_eq!(pixels, vec![[0, 255, 0, 255]; 4]);
     }
 }
