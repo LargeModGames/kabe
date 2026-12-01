@@ -5,9 +5,13 @@ use std::num::NonZeroU64;
 
 use crate::shader::{self, ShaderError, Uniforms};
 
-/// Error returned when rendering a frame into a target texture fails.
+/// Error returned when creating, updating, or running a renderer fails.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RenderError {
+    /// The wallpaper shader failed WGSL parsing or validation.
+    Shader(ShaderError),
+    /// The GPU backend rejected the shader module or render pipeline.
+    Pipeline(String),
     /// The target texture format does not match the renderer pipeline format.
     FormatMismatch {
         /// Format the renderer pipeline was compiled for.
@@ -17,9 +21,17 @@ pub enum RenderError {
     },
 }
 
+impl From<ShaderError> for RenderError {
+    fn from(err: ShaderError) -> Self {
+        Self::Shader(err)
+    }
+}
+
 impl fmt::Display for RenderError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Shader(err) => err.fmt(f),
+            Self::Pipeline(message) => f.write_str(message),
             Self::FormatMismatch { expected, actual } => {
                 write!(
                     f,
@@ -30,7 +42,14 @@ impl fmt::Display for RenderError {
     }
 }
 
-impl std::error::Error for RenderError {}
+impl std::error::Error for RenderError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Shader(err) => Some(err),
+            Self::Pipeline(_) | Self::FormatMismatch { .. } => None,
+        }
+    }
+}
 
 /// Renders one wallpaper shader into caller-supplied textures.
 #[derive(Debug)]
@@ -51,7 +70,7 @@ impl Renderer {
         queue: wgpu::Queue,
         format: wgpu::TextureFormat,
         user_source: &str,
-    ) -> Result<Self, ShaderError> {
+    ) -> Result<Self, RenderError> {
         shader::validate(user_source)?;
         let wgsl = shader::build_wgsl(user_source);
 
@@ -87,7 +106,7 @@ impl Renderer {
             bind_group_layouts: &[Some(&bind_group_layout)],
             immediate_size: 0,
         });
-        let pipeline = create_pipeline(&device, &pipeline_layout, format, &wgsl);
+        let pipeline = create_pipeline(&device, &pipeline_layout, format, &wgsl)?;
 
         Ok(Self {
             device,
@@ -101,10 +120,10 @@ impl Renderer {
     }
 
     /// Replaces the active wallpaper shader after validating the new source.
-    pub fn set_shader(&mut self, user_source: &str) -> Result<(), ShaderError> {
+    pub fn set_shader(&mut self, user_source: &str) -> Result<(), RenderError> {
         shader::validate(user_source)?;
         let wgsl = shader::build_wgsl(user_source);
-        self.pipeline = create_pipeline(&self.device, &self.pipeline_layout, self.format, &wgsl);
+        self.pipeline = create_pipeline(&self.device, &self.pipeline_layout, self.format, &wgsl)?;
         Ok(())
     }
 
@@ -162,12 +181,16 @@ fn create_pipeline(
     layout: &wgpu::PipelineLayout,
     format: wgpu::TextureFormat,
     wgsl: &str,
-) -> wgpu::RenderPipeline {
+) -> Result<wgpu::RenderPipeline, RenderError> {
+    let oom_scope = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    let internal_scope = device.push_error_scope(wgpu::ErrorFilter::Internal);
+    let validation_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("kabe-shader"),
         source: wgpu::ShaderSource::Wgsl(wgsl.into()),
     });
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("kabe-pipeline"),
         layout: Some(layout),
         vertex: wgpu::VertexState {
@@ -187,7 +210,17 @@ fn create_pipeline(
         }),
         multiview_mask: None,
         cache: None,
-    })
+    });
+
+    // Pop in reverse push order before checking so every scope closes cleanly.
+    let validation_err = pollster::block_on(validation_scope.pop());
+    let internal_err = pollster::block_on(internal_scope.pop());
+    let oom_err = pollster::block_on(oom_scope.pop());
+
+    if let Some(err) = validation_err.or(internal_err).or(oom_err) {
+        return Err(RenderError::Pipeline(err.to_string()));
+    }
+    Ok(pipeline)
 }
 
 #[cfg(test)]
@@ -415,7 +448,7 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
         let err = renderer
             .set_shader("fn main_image(frag_coord: vec2<f32>) -> vec4<f32> { return ; }")
             .unwrap_err();
-        assert_eq!(err.line, Some(1));
+        assert!(matches!(err, RenderError::Shader(shader_err) if shader_err.line == Some(1)));
 
         let texture = create_offscreen_texture(&device, 2, 2, format);
         let uniforms = Uniforms {
@@ -428,5 +461,45 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
         renderer.render(&texture, &uniforms).unwrap();
         let pixels = read_rgba8_pixels(&device, &queue, &texture);
         assert_eq!(pixels, vec![[0, 255, 0, 255]; 4]);
+    }
+
+    #[test]
+    fn shader_rejected_by_wgpu_returns_an_error_and_keeps_the_old_pipeline() {
+        let Some((device, queue)) = request_device() else {
+            eprintln!("skipping GPU pipeline rejection test: no compatible adapter found");
+            return;
+        };
+        let extra_binding = "\
+@group(0) @binding(1) var<uniform> extra: vec4<f32>;
+fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
+    return extra + vec4<f32>(frag_coord, 0.0, 1.0);
+}
+";
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let new_err =
+            Renderer::new(device.clone(), queue.clone(), format, extra_binding).unwrap_err();
+        assert!(matches!(new_err, RenderError::Pipeline(_)), "{new_err}");
+
+        let valid = "\
+fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
+    let _unused = frag_coord;
+    return vec4<f32>(0.0, 0.0, 1.0, 1.0);
+}
+";
+        let mut renderer = Renderer::new(device.clone(), queue.clone(), format, valid).unwrap();
+        let set_err = renderer.set_shader(extra_binding).unwrap_err();
+        assert!(matches!(set_err, RenderError::Pipeline(_)), "{set_err}");
+
+        let texture = create_offscreen_texture(&device, 2, 2, format);
+        let uniforms = Uniforms {
+            resolution: [2.0, 2.0],
+            mouse: [0.0, 0.0],
+            time: 0.0,
+            delta: 0.0,
+            frame: 0,
+        };
+        renderer.render(&texture, &uniforms).unwrap();
+        let pixels = read_rgba8_pixels(&device, &queue, &texture);
+        assert_eq!(pixels, vec![[0, 0, 255, 255]; 4]);
     }
 }
