@@ -1,0 +1,17 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.0.0"
+authors = ["LargeModGames <LargeModGames@gmail.com>"]
+edition = "2024"
+rust-version = "1.89"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/LargeModGames/kabe"
+publish = false
+
+[workspace.lints.rust]
+# The platform modules need raw window handles and system calls; each one allows it by name.
+unsafe_code = "deny"
+missing_docs = "warn"
