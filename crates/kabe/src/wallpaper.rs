@@ -203,8 +203,12 @@ impl Show {
 mod tests {
     use super::*;
 
+    /// Held by a test that draws: two threads that open Vulkan at the same moment crash its loader.
+    static GPU: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn each_wallpaper_folder_of_the_repository_draws_a_picture() {
+        let _gpu = GPU.lock();
         let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../wallpapers");
         let mut count = 0;
         for entry in std::fs::read_dir(folder).unwrap() {
@@ -224,6 +228,46 @@ mod tests {
             count += 1;
         }
         assert!(count > 0);
+    }
+
+    #[test]
+    fn each_own_wallpaper_repeats_within_the_hour() {
+        let _gpu = GPU.lock();
+        // Wallpapers of other authors, which do not repeat.
+        const OTHER: [&str; 1] = ["star-nest"];
+        let difference = |a: &[u8], b: &[u8]| {
+            let sum: u64 = a
+                .iter()
+                .zip(b)
+                .map(|(a, b)| u64::from(a.abs_diff(*b)))
+                .sum();
+            sum as f64 / a.len() as f64
+        };
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../wallpapers");
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if OTHER.iter().any(|name| path.ends_with(name)) {
+                continue;
+            }
+            let wallpaper = Wallpaper::load(path.clone()).unwrap();
+            let start = match wallpaper.still([64, 36], 0) {
+                Ok(pixels) => pixels,
+                Err(error) if error.starts_with("cannot find a graphics adapter") => {
+                    eprintln!("skipping the wallpaper test: {error}");
+                    return;
+                }
+                Err(error) => panic!("{}: {error}", path.display()),
+            };
+            let second = wallpaper.still([64, 36], 1).unwrap();
+            let last = wallpaper.still([64, 36], 3599).unwrap();
+            // The step over the wrap is a step of one second, like the step after it.
+            let (step, wrap) = (difference(&start, &second), difference(&last, &start));
+            assert!(
+                wrap <= 2.0 * step + 0.5,
+                "{} jumps when the time starts again: {wrap} against {step}",
+                path.display()
+            );
+        }
     }
 
     #[test]
