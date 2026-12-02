@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use kabe::pacing::Pacer;
 use kabe::pause::{Paused, Rules};
-use kabe::shader::{Source, Uniforms, wrapped_time};
+use kabe::shader::{Uniforms, wrapped_time};
 use kabe::surface::{FULL_SCALE, Target, scaled};
 use wgpu::rwh::{RawDisplayHandle, RawWindowHandle, Win32WindowHandle, WindowsDisplayHandle};
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -32,6 +32,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_CHILD, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_VISIBLE,
 };
 use windows::core::{BOOL, PCWSTR, w};
+
+use crate::wallpaper::Show;
 
 const CLASS: PCWSTR = w!("kabe-wallpaper");
 
@@ -57,6 +59,13 @@ struct Window {
 }
 
 impl Window {
+    /// The name of the monitor as a user writes it: `DISPLAY1` for the display `\\.\DISPLAY1`.
+    fn name(&self) -> String {
+        let end = self.display.iter().position(|&unit| unit == 0);
+        let name = String::from_utf16_lossy(&self.display[..end.unwrap_or(self.display.len())]);
+        name.trim_start_matches(r"\\.\").to_string()
+    }
+
     /// The part of the monitor that a maximized window fills: all but the taskbar.
     fn work_area(&self) -> RECT {
         let mut info = MONITORINFO {
@@ -113,6 +122,8 @@ struct Output {
     last: Instant,
     frames: u32,
     paused: Paused,
+    /// The frame limit of this monitor.
+    fps: NonZeroU32,
 }
 
 impl Output {
@@ -123,8 +134,9 @@ impl Output {
         queue: &wgpu::Queue,
         module: HINSTANCE,
         window: Window,
-        source: Source<'_>,
+        show: &Show,
     ) -> Result<Output, String> {
+        let name = window.name();
         let hwnd = NonZeroIsize::new(window.hwnd.0 as isize).ok_or("the window has no handle")?;
         let mut handle = Win32WindowHandle::new(hwnd);
         // Vulkan needs the module handle. DX12 does not.
@@ -143,7 +155,7 @@ impl Output {
             device.clone(),
             queue.clone(),
             window.drawn,
-            source,
+            show.wallpaper(&name).source(),
         )
         .map_err(|e| e.to_string())?;
         let now = Instant::now();
@@ -155,6 +167,7 @@ impl Output {
             last: now,
             frames: 0,
             paused: Paused::default(),
+            fps: show.fps(&name),
         })
     }
 
@@ -197,7 +210,7 @@ impl Output {
 
 /// Draws `source` on each monitor until Ctrl+C, `kabe restore` or `end`.
 pub fn run(
-    source: Source<'_>,
+    show: Show,
     rules: Rules,
     scale: NonZeroU32,
     end: Option<Instant>,
@@ -250,7 +263,7 @@ pub fn run(
         .into_iter()
         .map(|(monitor, display)| {
             let window = create_window(progman, icons, module, monitor, display, scale)?;
-            Output::new(&instance, &adapter, &device, &queue, module, window, source)
+            Output::new(&instance, &adapter, &device, &queue, module, window, &show)
         })
         .collect::<Result<Vec<_>, String>>()?;
 
@@ -260,7 +273,7 @@ pub fn run(
         .and_then(|frame| frame.parse::<u32>().ok());
     let start = Instant::now();
     for output in &mut outputs {
-        output.apply(Some(rules.fps), start);
+        output.apply(Some(output.fps), start);
     }
     // The first check comes after the first frames, so each monitor has a picture.
     let mut next_poll = start + POLL;
@@ -275,6 +288,10 @@ pub fn run(
             let on_battery = on_battery();
             let areas: Vec<RECT> = outputs.iter().map(|o| o.window.work_area()).collect();
             for (output, covered) in outputs.iter_mut().zip(covered(progman, &areas)) {
+                let rules = Rules {
+                    fps: output.fps,
+                    ..rules
+                };
                 output.apply(rules.limit(covered, on_battery), now);
             }
         }
@@ -306,12 +323,12 @@ pub fn run(
 
     let now = Instant::now();
     let seconds = (now - start).as_secs_f64();
-    for (index, output) in outputs.iter().enumerate() {
+    for output in &outputs {
         let [width, height] = output.window.drawn;
         println!(
             "monitor {}: {width}x{height}, {} frames in {seconds:.1} s ({:.1} per second), \
              paused {:.1} s",
-            index + 1,
+            output.window.name(),
             output.frames,
             f64::from(output.frames) / seconds,
             output.paused.total(now).as_secs_f64()

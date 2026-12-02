@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use kabe::pacing::Pacer;
 use kabe::pause::{OnBattery, Paused, Rules};
 use kabe::power;
-use kabe::shader::{Language, Source, Uniforms, wrapped_time};
+use kabe::shader::{Uniforms, wrapped_time};
 use kabe::surface::{FULL_SCALE, Target, scaled};
 use smithay_client_toolkit::compositor::{CompositorHandler, CompositorState, FrameCallbackData};
 use smithay_client_toolkit::dispatch2::Dispatch2;
@@ -45,6 +45,8 @@ use smithay_client_toolkit::shell::wlr_layer::{
 use smithay_client_toolkit::shm::{Shm, ShmHandler};
 use smithay_client_toolkit::{delegate_dispatch2, delegate_registry, registry_handlers};
 use wgpu::rwh::{RawDisplayHandle, RawWindowHandle, WaylandDisplayHandle, WaylandWindowHandle};
+
+use crate::wallpaper::Show;
 
 /// The byte that `kabe restore` sends to the socket of a run.
 const STOP: u8 = b'q';
@@ -78,6 +80,10 @@ struct Output {
     last: Instant,
     created: Instant,
     frames: u32,
+    /// The name of the output, as in `eDP-1`. It is empty when the compositor gives none.
+    name: String,
+    /// The frame limit of this output.
+    fps: NonZeroU32,
     /// The output has no frame of its present size.
     stale: bool,
     /// The last frames in a row that the compositor did not show.
@@ -126,9 +132,7 @@ struct App {
     adapter: wgpu::Adapter,
     device: wgpu::Device,
     queue: wgpu::Queue,
-    language: Language,
-    defines: Vec<(String, String)>,
-    source: String,
+    show: Show,
     rules: Rules,
     on_battery: bool,
     start: Instant,
@@ -140,7 +144,7 @@ struct App {
 }
 
 impl App {
-    fn target(&self, layer: &LayerSurface, pixels: [u32; 2]) -> Result<Target, String> {
+    fn target(&self, layer: &LayerSurface, pixels: [u32; 2], name: &str) -> Result<Target, String> {
         let wl_surface = NonNull::new(layer.wl_surface().id().as_ptr().cast::<c_void>())
             .ok_or("the layer surface has no handle")?;
         // SAFETY: the display lives until `run` returns, and the layer surface until after
@@ -163,11 +167,7 @@ impl App {
             self.device.clone(),
             self.queue.clone(),
             pixels,
-            Source {
-                language: self.language,
-                defines: &self.defines,
-                text: &self.source,
-            },
+            self.show.wallpaper(name).source(),
         )
         .map_err(|e| e.to_string())
     }
@@ -179,11 +179,13 @@ impl App {
 
     /// Draws each output whose compositor is ready and whose deadline has passed.
     fn draw(&mut self, qh: &QueueHandle<Self>, now: Instant) -> Result<(), String> {
-        let uncovered = self.rules.limit(false, self.on_battery);
         for output in &mut self.outputs {
-            let limit = self
-                .rules
-                .limit(output.misses >= COVERED_AFTER, self.on_battery);
+            let rules = Rules {
+                fps: output.fps,
+                ..self.rules
+            };
+            let uncovered = rules.limit(false, self.on_battery);
+            let limit = rules.limit(output.misses >= COVERED_AFTER, self.on_battery);
             output.paused.set(limit.is_none(), now);
             if (uncovered.is_none() && !output.stale) || !output.ready || now < output.deadline {
                 continue;
@@ -217,7 +219,7 @@ impl App {
                     output.pacer.next_deadline(now)
                 }
                 None => {
-                    let fps = uncovered.unwrap_or(self.rules.fps).get();
+                    let fps = uncovered.unwrap_or(output.fps).get();
                     now + PROBE.max(Duration::from_secs(1) / fps)
                 }
             };
@@ -325,6 +327,9 @@ impl OutputHandler for App {
             .as_ref()
             .filter(|_| self.scale < FULL_SCALE)
             .map(|viewporter| viewporter.get_viewport(layer.wl_surface(), qh, Silent));
+        let info = self.output_state.info(&wl_output);
+        let name = info.and_then(|info| info.name).unwrap_or_default();
+        let fps = self.show.fps(&name);
         let now = Instant::now();
         self.outputs.push(Output {
             target: None,
@@ -334,12 +339,14 @@ impl OutputHandler for App {
             scale: 1,
             percent: viewport.as_ref().map_or(FULL_SCALE, |_| self.scale),
             viewport,
-            pacer: Pacer::new(self.rules.fps),
+            pacer: Pacer::new(fps),
             ready: false,
             deadline: now,
             last: now,
             created: now,
             frames: 0,
+            name,
+            fps,
             stale: true,
             misses: 0,
             paused: Paused::default(),
@@ -386,7 +393,7 @@ impl LayerShellHandler for App {
             target.resize(pixels);
             return;
         }
-        match self.target(layer, pixels) {
+        match self.target(layer, pixels, &self.outputs[index].name) {
             Ok(target) => {
                 self.outputs[index].target = Some(target);
                 self.outputs[index].ready = true;
@@ -529,7 +536,7 @@ delegate_dispatch2!(App);
 
 /// Draws `source` on each output until `kabe restore` or `end`.
 pub fn run(
-    source: Source<'_>,
+    show: Show,
     rules: Rules,
     scale: NonZeroU32,
     end: Option<Instant>,
@@ -576,9 +583,7 @@ pub fn run(
         adapter,
         device,
         queue,
-        language: source.language,
-        defines: source.defines.to_vec(),
-        source: source.text.to_string(),
+        show,
         rules,
         on_battery: false,
         start: Instant::now(),
@@ -655,13 +660,13 @@ pub fn run(
     }
 
     let now = Instant::now();
-    for (index, output) in app.outputs.iter().enumerate() {
+    for output in &app.outputs {
         let [width, height] = output.pixels();
         let seconds = (now - output.created).as_secs_f64();
         println!(
             "monitor {}: {width}x{height}, {} frames in {seconds:.1} s ({:.1} per second), \
              paused {:.1} s",
-            index + 1,
+            output.name,
             output.frames,
             f64::from(output.frames) / seconds,
             output.paused.total(now).as_secs_f64()

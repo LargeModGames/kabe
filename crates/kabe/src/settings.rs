@@ -1,5 +1,6 @@
 //! The settings file of a user.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
@@ -22,6 +23,18 @@ pub struct Settings {
     pub on_battery: Option<OnBattery>,
     /// The render scale in percent, from 1 to 100.
     pub scale: Option<NonZeroU32>,
+    /// What single monitors draw in place of `shader` and `fps`, by the name of the monitor.
+    pub monitors: BTreeMap<String, Monitor>,
+}
+
+/// The settings of one monitor: a table `[monitor.NAME]` of the settings file.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Monitor {
+    /// The file of the wallpaper shader.
+    pub shader: Option<PathBuf>,
+    /// The frame limit in frames per second.
+    pub fps: Option<NonZeroU32>,
 }
 
 impl Settings {
@@ -34,6 +47,11 @@ impl Settings {
             pause_covered: self.pause_covered.or(other.pause_covered),
             on_battery: self.on_battery.or(other.on_battery),
             scale: self.scale.or(other.scale),
+            monitors: if self.monitors.is_empty() {
+                other.monitors
+            } else {
+                self.monitors
+            },
         }
     }
 }
@@ -47,6 +65,8 @@ struct File {
     covered: Option<Rule>,
     battery: Option<Battery>,
     scale: Option<NonZeroU32>,
+    #[serde(default)]
+    monitor: BTreeMap<String, Monitor>,
 }
 
 #[derive(Deserialize)]
@@ -69,7 +89,8 @@ enum Battery {
 /// Reads the text of a settings file.
 pub fn parse(text: &str) -> Result<Settings, String> {
     let file: File = toml::from_str(text).map_err(|e| e.to_string())?;
-    if let Some(shader) = &file.shader {
+    let own = file.monitor.values().map(|monitor| &monitor.shader);
+    for shader in own.chain([&file.shader]).flatten() {
         plain_path(shader)?;
     }
     if file.scale.is_some_and(|scale| scale > FULL_SCALE) {
@@ -85,6 +106,7 @@ pub fn parse(text: &str) -> Result<Settings, String> {
             Battery::Limit(limit) => OnBattery::Limit(limit),
         }),
         scale: file.scale,
+        monitors: file.monitor,
     })
 }
 
@@ -104,8 +126,14 @@ pub(crate) fn plain_path(shader: &Path) -> Result<(), String> {
 pub fn load(path: &Path) -> Result<Settings, std::io::Error> {
     let text = std::fs::read_to_string(path)?;
     let mut settings = parse(&text).map_err(std::io::Error::other)?;
-    if let (Some(shader), Some(folder)) = (&mut settings.shader, path.parent()) {
-        *shader = folder.join(&*shader);
+    if let Some(folder) = path.parent() {
+        let own = settings
+            .monitors
+            .values_mut()
+            .map(|monitor| &mut monitor.shader);
+        for shader in own.chain([&mut settings.shader]).flatten() {
+            *shader = folder.join(&*shader);
+        }
     }
     Ok(settings)
 }
@@ -148,6 +176,7 @@ mod tests {
                 pause_covered: Some(false),
                 on_battery: Some(OnBattery::Pause),
                 scale: fps(50),
+                monitors: BTreeMap::new(),
             })
         );
     }
@@ -189,6 +218,24 @@ mod tests {
     }
 
     #[test]
+    fn a_monitor_table_has_its_own_shader_and_frame_limit() {
+        let text = "shader = \"a.glsl\"\n[monitor.DISPLAY2]\nshader = \"b.wgsl\"\nfps = 30\n\
+                    [monitor.\"eDP-1\"]\nfps = 24\n";
+        let monitors = parse(text).unwrap().monitors;
+        let display2 = Monitor {
+            shader: Some(PathBuf::from("b.wgsl")),
+            fps: fps(30),
+        };
+        assert_eq!(monitors["DISPLAY2"], display2);
+        assert_eq!(monitors["eDP-1"].fps, fps(24));
+        assert_eq!(monitors.len(), 2);
+        let error = parse("[monitor.DISPLAY2]\nscale = 50\n").unwrap_err();
+        assert!(error.contains("line 2"), "{error}");
+        let error = parse("[monitor.DISPLAY2]\nshader = \"C:\\new.glsl\"\n").unwrap_err();
+        assert!(error.contains("single quotes"), "{error}");
+    }
+
+    #[test]
     fn the_render_scale_is_a_percent_from_1_to_100() {
         assert_eq!(parse("scale = 100").unwrap().scale, Some(FULL_SCALE));
         assert_eq!(parse("scale = 1").unwrap().scale, fps(1));
@@ -222,6 +269,7 @@ mod tests {
             pause_covered: Some(false),
             on_battery: None,
             scale: fps(75),
+            monitors: BTreeMap::new(),
         };
         assert_eq!(
             given.or(other),
@@ -231,6 +279,7 @@ mod tests {
                 pause_covered: Some(false),
                 on_battery: None,
                 scale: fps(75),
+                monitors: BTreeMap::new(),
             }
         );
     }
@@ -240,13 +289,16 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("kabe-settings-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let file = folder.join("kabe.toml");
-        std::fs::write(&file, "shader = \"shaders/a.glsl\"\n").unwrap();
+        let text = "shader = \"shaders/a.glsl\"\n[monitor.DISPLAY2]\nshader = \"b.wgsl\"\n";
+        std::fs::write(&file, text).unwrap();
         let settings = load(&file);
         let missing = load(&folder.join("no.toml"));
         let _ = std::fs::remove_dir_all(&folder);
+        let settings = settings.unwrap();
+        assert_eq!(settings.shader, Some(folder.join("shaders/a.glsl")));
         assert_eq!(
-            settings.unwrap().shader,
-            Some(folder.join("shaders/a.glsl"))
+            settings.monitors["DISPLAY2"].shader,
+            Some(folder.join("b.wgsl"))
         );
         assert_eq!(missing.unwrap_err().kind(), std::io::ErrorKind::NotFound);
     }

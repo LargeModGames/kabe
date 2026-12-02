@@ -1,10 +1,11 @@
 //! The command line.
 
+use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 
 use kabe::pause::{OnBattery, Rules};
-use kabe::settings::Settings;
+use kabe::settings::{Monitor, Settings};
 use kabe::surface::FULL_SCALE;
 
 /// What the command line asks for.
@@ -46,8 +47,30 @@ pub struct Shot {
     pub time: u32,
 }
 
-/// The shader, the rules and the render scale of a run. `given` wins over `file`.
-pub fn resolve(given: Settings, file: Settings) -> Result<(PathBuf, Rules, NonZeroU32), String> {
+/// What a run draws and how.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Plan {
+    /// The shader file or the wallpaper folder of the main wallpaper.
+    pub shader: PathBuf,
+    /// The pause rules, with the main frame limit.
+    pub rules: Rules,
+    /// The render scale in percent.
+    pub scale: NonZeroU32,
+    /// What single monitors draw in place of the main wallpaper and limit, by name.
+    pub monitors: BTreeMap<String, Monitor>,
+}
+
+/// The plan of a run from the `given` command line and the settings `file`. `given` wins.
+pub fn resolve(given: Settings, mut file: Settings) -> Result<Plan, String> {
+    // A wallpaper or a frame limit of the command line holds for each monitor.
+    for monitor in file.monitors.values_mut() {
+        if given.shader.is_some() {
+            monitor.shader = None;
+        }
+        if given.fps.is_some() {
+            monitor.fps = None;
+        }
+    }
     let settings = given.or(file);
     let shader = settings
         .shader
@@ -57,7 +80,12 @@ pub fn resolve(given: Settings, file: Settings) -> Result<(PathBuf, Rules, NonZe
         pause_covered: settings.pause_covered.unwrap_or(true),
         on_battery: settings.on_battery.unwrap_or(OnBattery::Pause),
     };
-    Ok((shader, rules, settings.scale.unwrap_or(FULL_SCALE)))
+    Ok(Plan {
+        shader,
+        rules,
+        scale: settings.scale.unwrap_or(FULL_SCALE),
+        monitors: settings.monitors,
+    })
 }
 
 /// The frame limit when `--fps` is not given.
@@ -318,17 +346,50 @@ mod tests {
             pause_covered: Some(false),
             on_battery: Some(OnBattery::Draw),
             scale: NonZeroU32::new(50),
+            monitors: BTreeMap::new(),
         };
         let rules = Rules {
             fps: NonZeroU32::new(30).unwrap(),
             pause_covered: false,
             on_battery: OnBattery::Draw,
         };
-        let scale = NonZeroU32::new(50).unwrap();
-        assert_eq!(
-            resolve(given, file),
-            Ok((PathBuf::from("a.glsl"), rules, scale))
-        );
+        let plan = Plan {
+            shader: PathBuf::from("a.glsl"),
+            rules,
+            scale: NonZeroU32::new(50).unwrap(),
+            monitors: BTreeMap::new(),
+        };
+        assert_eq!(resolve(given, file), Ok(plan));
+    }
+
+    #[test]
+    fn a_value_of_the_command_line_holds_for_each_monitor() {
+        let table = Monitor {
+            shader: Some(PathBuf::from("b.wgsl")),
+            fps: NonZeroU32::new(30),
+        };
+        let file = || Settings {
+            shader: Some(PathBuf::from("a.glsl")),
+            monitors: BTreeMap::from([("DISPLAY2".to_string(), table.clone())]),
+            ..Settings::default()
+        };
+        let plain = resolve(Settings::default(), file()).unwrap();
+        assert_eq!(plain.monitors["DISPLAY2"], table);
+        let given = Settings {
+            shader: Some(PathBuf::from("c.glsl")),
+            ..Settings::default()
+        };
+        let with_shader = resolve(given, file()).unwrap();
+        assert_eq!(with_shader.shader, PathBuf::from("c.glsl"));
+        assert_eq!(with_shader.monitors["DISPLAY2"].shader, None);
+        assert_eq!(with_shader.monitors["DISPLAY2"].fps, NonZeroU32::new(30));
+        let given = Settings {
+            fps: NonZeroU32::new(144),
+            ..Settings::default()
+        };
+        let with_fps = resolve(given, file()).unwrap();
+        assert_eq!(with_fps.monitors["DISPLAY2"].fps, None);
+        assert_eq!(with_fps.monitors["DISPLAY2"].shader, table.shader);
     }
 
     #[test]
@@ -342,11 +403,13 @@ mod tests {
             pause_covered: true,
             on_battery: OnBattery::Pause,
         };
-        let full = NonZeroU32::new(100).unwrap();
-        assert_eq!(
-            resolve(given, Settings::default()),
-            Ok((PathBuf::from("a.wgsl"), rules, full))
-        );
+        let plan = Plan {
+            shader: PathBuf::from("a.wgsl"),
+            rules,
+            scale: NonZeroU32::new(100).unwrap(),
+            monitors: BTreeMap::new(),
+        };
+        assert_eq!(resolve(given, Settings::default()), Ok(plan));
         let error = resolve(Settings::default(), Settings::default()).unwrap_err();
         assert!(error.starts_with("run needs a wallpaper"), "{error}");
     }
