@@ -30,3 +30,5 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
 - The wallpaper "Star Nest" by Pablo Roman Andrioli, in `wallpapers/star-nest`.
 - `kabe run --scale N` and the key `scale` of the settings file draw the picture at N
   percent of the monitor size, which is less work for the graphics card.
+- `kabe shot <wallpaper> <picture.png>` draws one frame of a wallpaper with no window and
+  saves it as a PNG picture.

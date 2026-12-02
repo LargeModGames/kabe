@@ -121,6 +121,17 @@ The repository has one wallpaper folder, [wallpapers/star-nest](wallpapers/star-
 kabe run wallpapers/star-nest
 ```
 
+### A still picture
+
+`kabe shot` draws one frame of a wallpaper with no window and saves it as a PNG picture:
+
+```
+kabe shot <wallpaper> <picture.png> [--size WxH] [--time S]
+```
+
+The picture has 480x270 pixels and shows the wallpaper after 10 seconds when the options
+are not given. The pointer is in the centre of the picture. The file is not compressed.
+
 ### WGSL
 
 A WGSL wallpaper shader defines `main_image`. It reads the uniform block `kabe`:
