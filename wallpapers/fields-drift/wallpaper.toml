@@ -1,0 +1,10 @@
+name = "Colour Fields: Drift"
+author = "LargeModGames"
+license = "GPL-3.0-or-later"
+shader = "fields-drift.wgsl"
+
+[define]
+# The colours of the theme.
+background = "#1a1b26"
+foreground = "#c0caf5"
+accent = "#7aa2f7"
