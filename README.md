@@ -31,11 +31,11 @@ On Linux, the build needs the Wayland client library (the package `wayland` on A
 On Windows 11 (24H2 or newer), or on a Wayland compositor with `wlr-layer-shell`:
 
 ```
-kabe run [shader] [--fps N] [--covered RULE] [--battery RULE] [--config FILE]
+kabe run [wallpaper] [--fps N] [--covered RULE] [--battery RULE] [--config FILE]
 ```
 
-The end of the file name says which language the shader has: `.wgsl` is WGSL, and
-`.glsl` and `.frag` are GLSL. Ctrl+C ends the run. `kabe restore` in another terminal
+A wallpaper is a shader file or a wallpaper folder (see below). The end of the file name
+says which language a shader has: `.wgsl` is WGSL, and `.glsl` and `.frag` are GLSL. Ctrl+C ends the run. `kabe restore` in another terminal
 ends it too.
 
 `--fps N` is the frame limit (60 when it is not given). A monitor that is slower than
@@ -74,7 +74,7 @@ ahead when kabe draws again.
 `--config FILE` names another file.
 
 ```toml
-shader = "star.glsl"   # a path counts from the folder of this file
+shader = "star.glsl"   # a shader file or a wallpaper folder, from the folder of this file
 # shader = 'C:\wallpapers\star.glsl'   # a path with backslashes needs single quotes
 fps = 60
 covered = "pause"      # or "draw"
@@ -83,6 +83,29 @@ battery = "pause"      # or "draw", or a number: the frame limit on battery powe
 
 Each key is optional, and an option of the command line wins over the file. With `shader`
 in the file, `kabe run` needs no argument.
+
+### Wallpaper folders
+
+A wallpaper can be a folder with its shader and the file `wallpaper.toml`. `kabe run
+<folder>` draws it, and the `shader` key of the settings file can name the folder.
+
+```toml
+name = "Star field"
+author = "A name"
+license = "MIT"
+source = "https://example.com/star-field"
+shader = "star-field.glsl"   # a path counts from this folder
+
+[define]
+speed = 0.25
+steps = 20
+```
+
+Only `shader` is needed. Each value of `[define]` is a number, `true` or `false`, and the
+shader reads it by its name: kabe puts `#define speed 0.25` before a GLSL shader and
+`const speed = 0.25;` before a WGSL shader. A shader that defines one of these names
+itself gets an error, so take that line out of the shader. In GLSL, `true` and `false`
+work in the code of the shader (`if (fast)`), but not in `#if`: use `1` and `0` there.
 
 ### WGSL
 

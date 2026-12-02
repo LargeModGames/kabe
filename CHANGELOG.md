@@ -25,3 +25,5 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
 - `kabe run` reads its settings (`shader`, `fps`, `covered`, `battery`) from the file
   `kabe.toml` in the config folder of the user, or from the file that `--config` names.
   An option of the command line wins over the file.
+- A wallpaper can be a folder with a shader and the file `wallpaper.toml`. The file names
+  the shader and can give it values (`[define]`).
