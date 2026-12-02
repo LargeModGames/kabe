@@ -31,7 +31,7 @@ On Linux, the build needs the Wayland client library (the package `wayland` on A
 On Windows 11 (24H2 or newer), or on a Wayland compositor with `wlr-layer-shell`:
 
 ```
-kabe run [wallpaper] [--fps N] [--covered RULE] [--battery RULE] [--config FILE]
+kabe run [wallpaper] [--fps N] [--scale N] [--covered RULE] [--battery RULE] [--config FILE]
 ```
 
 A wallpaper is a shader file or a wallpaper folder (see below). The end of the file name
@@ -40,6 +40,12 @@ ends it too.
 
 `--fps N` is the frame limit (60 when it is not given). A monitor that is slower than
 the frame limit draws at its own rate.
+
+`--scale N` draws the picture at N percent of the width and the height of the monitor,
+and the system makes it large again. The picture is softer, and a heavy shader costs much
+less: at 50 the graphics card draws a quarter of the pixels. On Windows this needs DX12
+(the default), and on Wayland the compositor needs `wp_viewporter`. Without them kabe
+says so and draws at the full size.
 
 On Wayland:
 
@@ -77,6 +83,7 @@ ahead when kabe draws again.
 shader = "star.glsl"   # a shader file or a wallpaper folder, from the folder of this file
 # shader = 'C:\wallpapers\star.glsl'   # a path with backslashes needs single quotes
 fps = 60
+scale = 100            # the picture size in percent, from 1 to 100
 covered = "pause"      # or "draw"
 battery = "pause"      # or "draw", or a number: the frame limit on battery power
 ```
@@ -119,7 +126,7 @@ kabe run wallpapers/star-nest
 A WGSL wallpaper shader defines `main_image`. It reads the uniform block `kabe`:
 
 ```wgsl
-// kabe.resolution: vec2<f32>  size of the monitor in pixels
+// kabe.resolution: vec2<f32>  size of the picture in pixels (the monitor, or less with --scale)
 // kabe.mouse: vec2<f32>       cursor position in pixels, origin at the top left
 // kabe.time: f32              seconds since the start, back at 0 after each hour
 // kabe.delta: f32             seconds since the previous frame
@@ -137,7 +144,7 @@ A GLSL wallpaper shader is one pass in the form that Shadertoy uses. It defines
 `mainImage` and reads these inputs:
 
 ```glsl
-// iResolution: vec3   size of the monitor in pixels (z is 1)
+// iResolution: vec3   size of the picture in pixels (z is 1)
 // iMouse: vec4        xy is the cursor position in pixels, zw is 0
 // iTime: float        seconds since the start, back at 0 after each hour
 // iTimeDelta: float   seconds since the previous frame

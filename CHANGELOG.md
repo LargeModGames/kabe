@@ -28,3 +28,5 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
 - A wallpaper can be a folder with a shader and the file `wallpaper.toml`. The file names
   the shader and can give it values (`[define]`).
 - The wallpaper "Star Nest" by Pablo Roman Andrioli, in `wallpapers/star-nest`.
+- `kabe run --scale N` and the key `scale` of the settings file draw the picture at N
+  percent of the monitor size, which is less work for the graphics card.
