@@ -64,14 +64,8 @@ enum Battery {
 /// Reads the text of a settings file.
 pub fn parse(text: &str) -> Result<Settings, String> {
     let file: File = toml::from_str(text).map_err(|e| e.to_string())?;
-    // "C:\new\rain.glsl" in double quotes is valid TOML with a line feed and a return in it.
-    if let Some(shader) = &file.shader
-        && shader.to_string_lossy().contains(char::is_control)
-    {
-        return Err(
-            "`shader` has a control character: write a path with backslashes in single quotes"
-                .to_string(),
-        );
+    if let Some(shader) = &file.shader {
+        plain_path(shader)?;
     }
     Ok(Settings {
         shader: file.shader,
@@ -83,6 +77,18 @@ pub fn parse(text: &str) -> Result<Settings, String> {
             Battery::Limit(limit) => OnBattery::Limit(limit),
         }),
     })
+}
+
+/// Refuses a `shader` path that got control characters from the escapes of TOML.
+pub(crate) fn plain_path(shader: &Path) -> Result<(), String> {
+    // "C:\new\rain.glsl" in double quotes is valid TOML with a line feed and a return in it.
+    if shader.to_string_lossy().contains(char::is_control) {
+        return Err(
+            "`shader` has a control character: write a path with backslashes in single quotes"
+                .to_string(),
+        );
+    }
+    Ok(())
 }
 
 /// Reads a settings file. A shader path in it counts from the folder of the file.

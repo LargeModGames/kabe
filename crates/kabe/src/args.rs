@@ -35,7 +35,7 @@ pub fn resolve(given: Settings, file: Settings) -> Result<(PathBuf, Rules), Stri
     let settings = given.or(file);
     let shader = settings
         .shader
-        .ok_or("run needs a shader file: name one, or set `shader` in the settings file")?;
+        .ok_or("run needs a wallpaper: name one, or set `shader` in the settings file")?;
     let rules = Rules {
         fps: settings.fps.unwrap_or(DEFAULT_FPS),
         pause_covered: settings.pause_covered.unwrap_or(true),
@@ -51,14 +51,15 @@ pub const DEFAULT_FPS: NonZeroU32 = NonZeroU32::new(60).unwrap();
 pub const HELP: &str = "\
 kabe: live shader wallpapers
 
-Usage: kabe run [SHADER] [--fps N] [--seconds N] [--covered RULE]
-                         [--battery RULE] [--config FILE]
+Usage: kabe run [WALLPAPER] [--fps N] [--seconds N] [--covered RULE]
+                            [--battery RULE] [--config FILE]
        kabe restore
        kabe [OPTIONS]
 
 Commands:
-  run [SHADER]         draw a shader as the wallpaper of each monitor: WGSL
-                       (.wgsl), or GLSL in the Shadertoy form (.glsl, .frag)
+  run [WALLPAPER]      draw a wallpaper on each monitor: a WGSL shader (.wgsl),
+                       a GLSL shader in the Shadertoy form (.glsl, .frag), or
+                       a folder with wallpaper.toml
   restore              end a run and make the desktop normal again
 
 Options for run:
@@ -263,7 +264,7 @@ mod tests {
             Ok((PathBuf::from("a.wgsl"), rules))
         );
         let error = resolve(Settings::default(), Settings::default()).unwrap_err();
-        assert!(error.starts_with("run needs a shader file"), "{error}");
+        assert!(error.starts_with("run needs a wallpaper"), "{error}");
     }
 
     #[test]

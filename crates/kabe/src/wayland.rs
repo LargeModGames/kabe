@@ -101,6 +101,7 @@ struct App {
     device: wgpu::Device,
     queue: wgpu::Queue,
     language: Language,
+    defines: Vec<(String, String)>,
     source: String,
     rules: Rules,
     on_battery: bool,
@@ -138,6 +139,7 @@ impl App {
             pixels,
             Source {
                 language: self.language,
+                defines: &self.defines,
                 text: &self.source,
             },
         )
@@ -533,6 +535,7 @@ pub fn run(source: Source<'_>, rules: Rules, end: Option<Instant>) -> Result<(),
         device,
         queue,
         language: source.language,
+        defines: source.defines.to_vec(),
         source: source.text.to_string(),
         rules,
         on_battery: false,

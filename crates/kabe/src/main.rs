@@ -11,6 +11,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
+use kabe::manifest;
 use kabe::settings::{self, Settings};
 use kabe::shader::{Language, Source};
 
@@ -75,14 +76,32 @@ fn file_settings(config: Option<&Path>) -> Result<Settings, String> {
 
 fn run_shader(options: args::Run) -> Result<(), String> {
     let file = file_settings(options.config.as_deref())?;
-    let (shader, rules) = args::resolve(options.settings, file)?;
+    let (mut shader, rules) = args::resolve(options.settings, file)?;
+    let manifest = match manifest::of(&shader) {
+        Some(file) => Some(
+            manifest::load(&file)
+                .map_err(|e| format!("cannot read the wallpaper in {}: {e}", file.display()))?,
+        ),
+        None => None,
+    };
+    if let Some(manifest) = &manifest {
+        shader.clone_from(&manifest.shader);
+    }
     let path = shader.display();
     let language = Language::from_path(&shader).ok_or_else(|| {
-        format!("cannot tell the language of {path}: the name must end in .wgsl, .glsl or .frag")
+        format!(
+            "cannot tell what {path} is: a shader file ends in .wgsl, .glsl or .frag, and a \
+             wallpaper is a folder with {}",
+            manifest::FILE
+        )
     })?;
     let text = std::fs::read_to_string(&shader).map_err(|e| format!("cannot read {path}: {e}"))?;
+    let defines = manifest
+        .map(|manifest| manifest.values())
+        .unwrap_or_default();
     let source = Source {
         language,
+        defines: &defines,
         text: &text,
     };
     kabe::shader::validate(source).map_err(|e| format!("{path}: {e}"))?;

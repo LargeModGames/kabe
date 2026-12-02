@@ -1,6 +1,6 @@
 //! Contract between kabe and a wallpaper shader.
 
-use std::fmt;
+use std::fmt::{self, Write};
 use std::path::Path;
 use std::time::Duration;
 
@@ -57,6 +57,8 @@ impl Language {
 pub struct Source<'a> {
     /// The language of `text`.
     pub language: Language,
+    /// The values of the wallpaper that `text` reads: the name and the text of each one.
+    pub defines: &'a [(String, String)],
     /// The shader as its author wrote it.
     pub text: &'a str,
 }
@@ -67,6 +69,7 @@ impl<'a> Source<'a> {
     pub fn wgsl(text: &'a str) -> Self {
         Self {
             language: Language::Wgsl,
+            defines: &[],
             text,
         }
     }
@@ -76,6 +79,7 @@ impl<'a> Source<'a> {
     pub fn glsl(text: &'a str) -> Self {
         Self {
             language: Language::Glsl,
+            defines: &[],
             text,
         }
     }
@@ -202,7 +206,22 @@ impl std::error::Error for ShaderError {}
 #[must_use]
 pub fn build(source: Source<'_>) -> String {
     let (prelude, postlude) = source.language.frame();
-    [prelude, source.text, postlude].concat()
+    let mut text = String::from(prelude);
+    for (name, value) in source.defines {
+        let _ = match source.language {
+            Language::Wgsl => writeln!(text, "const {name} = {value};"),
+            Language::Glsl => writeln!(text, "#define {name} {value}"),
+        };
+    }
+    text.push_str(source.text);
+    if source.language == Language::Glsl {
+        // A value of the wallpaper must not change the kabe text after the shader.
+        for (name, _) in source.defines {
+            let _ = write!(text, "\n#undef {name}");
+        }
+    }
+    text.push_str(postlude);
+    text
 }
 
 /// Packs uniform values into the 32-byte WGSL layout of `struct Kabe`.
@@ -223,7 +242,8 @@ pub fn pack_uniforms(uniforms: &Uniforms) -> [u8; UNIFORM_SIZE] {
 pub fn validate(source: Source<'_>) -> Result<(), ShaderError> {
     let language = source.language;
     let combined = build(source);
-    let before = line_breaks(language.frame().0);
+    let prelude_lines = line_breaks(language.frame().0);
+    let before = prelude_lines + source.defines.len() as u32;
     let user_lines = before + 1..=before + 1 + line_breaks(source.text);
     let user_loc = |span: naga::Span| {
         if !span.is_defined() {
@@ -234,10 +254,21 @@ pub fn validate(source: Source<'_>) -> Result<(), ShaderError> {
             .contains(&loc.line_number)
             .then(|| (loc.line_number - before, loc.line_position))
     };
+    // The value of the wallpaper whose line holds the start of `span`.
+    let value_of = |span: naga::Span| {
+        let line = span
+            .is_defined()
+            .then(|| span.location(&combined).line_number)?;
+        let (name, _) = source
+            .defines
+            .get(line.checked_sub(prelude_lines + 1)? as usize)?;
+        Some(name.as_str())
+    };
     let module = match language {
         Language::Wgsl => naga::front::wgsl::parse_str(&combined).map_err(|err| {
             let loc = err.labels().find_map(|(span, _)| user_loc(span));
-            shader_error(language, loc, err.message().to_string())
+            let value = err.labels().find_map(|(span, _)| value_of(span));
+            shader_error(language, loc, value, err.message().to_string())
         })?,
         Language::Glsl => {
             let options = naga::front::glsl::Options::from(naga::ShaderStage::Fragment);
@@ -250,8 +281,9 @@ pub fn validate(source: Source<'_>) -> Result<(), ShaderError> {
                         .iter()
                         .find_map(|err| Some((Some(user_loc(err.meta)?), Some(err))))
                         .unwrap_or((None, errors.first()));
+                    let value = errors.iter().find_map(|err| value_of(err.meta));
                     let detail = error.map(|err| err.kind.to_string());
-                    shader_error(language, loc, detail.unwrap_or_default())
+                    shader_error(language, loc, value, detail.unwrap_or_default())
                 })?
         }
     };
@@ -262,24 +294,31 @@ pub fn validate(source: Source<'_>) -> Result<(), ShaderError> {
     validator.validate(&module).map_err(|err| {
         // Naga appends inner spans after outer scopes in `WithSpan`, so take the last user span.
         let loc = err.spans().filter_map(|&(span, _)| user_loc(span)).last();
-        shader_error(language, loc, format_error_chain(err.as_inner()))
+        let value = err.spans().find_map(|&(span, _)| value_of(span));
+        shader_error(language, loc, value, format_error_chain(err.as_inner()))
     })?;
     Ok(())
 }
 
-fn shader_error(language: Language, loc: Option<(u32, u32)>, detail: String) -> ShaderError {
-    match loc {
-        Some((line, column)) => ShaderError {
-            line: Some(line),
-            column: Some(column),
-            message: detail,
-        },
+/// The error at `loc` in the user text, or else for the wallpaper `value` that it names.
+fn shader_error(
+    language: Language,
+    loc: Option<(u32, u32)>,
+    value: Option<&str>,
+    detail: String,
+) -> ShaderError {
+    let message = match (loc, value) {
+        (Some(_), _) => detail,
+        (None, Some(name)) => {
+            format!("the value `{name}` of the wallpaper does not fit the shader ({detail})")
+        }
         // Errors with no user span come from the kabe text that calls the user function.
-        None => ShaderError {
-            line: None,
-            column: None,
-            message: format!("expected `{}` ({detail})", language.signature()),
-        },
+        (None, None) => format!("expected `{}` ({detail})", language.signature()),
+    };
+    ShaderError {
+        line: loc.map(|(line, _)| line),
+        column: loc.map(|(_, column)| column),
+        message,
     }
 }
 
@@ -498,6 +537,59 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
                     .contains("void mainImage(out vec4 fragColor, in vec2 fragCoord)"),
                 "{source} -> {err}"
             );
+        }
+    }
+
+    #[test]
+    fn a_shader_reads_the_values_of_its_wallpaper() {
+        let wgsl =
+            "fn main_image(p: vec2<f32>) -> vec4<f32> { return vec4<f32>(p * speed, 0.0, 1.0); }";
+        let glsl = "void mainImage(out vec4 c, in vec2 p) { c = vec4(p * speed, 0.0, 1.0); }";
+        let defines = [("speed".to_string(), "0.25".to_string())];
+        for mut source in [Source::wgsl(wgsl), Source::glsl(glsl)] {
+            assert!(validate(source).is_err());
+            source.defines = &defines;
+            validate(source).expect("the value should be known");
+        }
+    }
+
+    #[test]
+    fn a_glsl_value_does_not_reach_the_kabe_text_after_the_shader() {
+        let defines = [
+            ("x".to_string(), "0.5".to_string()),
+            ("rgb".to_string(), "2".to_string()),
+        ];
+        let mut source = Source::glsl("void mainImage(out vec4 c, in vec2 p) { c = vec4(x); }");
+        source.defines = &defines;
+        validate(source).expect("the kabe text should not see the values");
+    }
+
+    #[test]
+    fn an_error_in_a_value_names_the_value() {
+        let wgsl = "fn main_image(p: vec2<f32>) -> vec4<f32> { return vec4<f32>(p, 0.0, 1.0); }";
+        let glsl =
+            "const float zoom = 0.8;\nvoid mainImage(out vec4 c, in vec2 p) { c = vec4(zoom); }";
+        for (mut source, name) in [(Source::wgsl(wgsl), "filter"), (Source::glsl(glsl), "zoom")] {
+            let defines = [(name.to_string(), "1.0".to_string())];
+            source.defines = &defines;
+            let err = validate(source).unwrap_err();
+            assert_eq!(err.line, None, "{err}");
+            let expected = format!("the value `{name}` of the wallpaper");
+            assert!(err.message.contains(&expected), "{err}");
+        }
+    }
+
+    #[test]
+    fn an_error_keeps_its_line_in_the_user_shader_after_the_values() {
+        let wgsl = "\nfn main_image(p: vec2<f32>) -> vec4<f32> {\n    return nope;\n}";
+        let glsl = "\nvoid mainImage(out vec4 c, in vec2 p) {\n    c = nope;\n}";
+        let defines = [
+            ("a".to_string(), "1".to_string()),
+            ("b".to_string(), "2.0".to_string()),
+        ];
+        for mut source in [Source::wgsl(wgsl), Source::glsl(glsl)] {
+            source.defines = &defines;
+            assert_eq!(validate(source).unwrap_err().line, Some(3));
         }
     }
 
