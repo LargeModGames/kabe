@@ -45,7 +45,8 @@ the frame limit draws at its own rate.
 and the system makes it large again. The picture is softer, and a heavy shader costs much
 less: at 50 the graphics card draws a quarter of the pixels. On Windows this needs DX12
 (the default), and on Wayland the compositor needs `wp_viewporter`. Without them kabe
-says so and draws at the full size.
+says so and draws at the full size. A shader gets the size of the smaller picture as its
+resolution.
 
 On Wayland:
 
@@ -139,7 +140,7 @@ are not given. The pointer is in the centre of the picture. The file is not comp
 A WGSL wallpaper shader defines `main_image`. It reads the uniform block `kabe`:
 
 ```wgsl
-// kabe.resolution: vec2<f32>  size of the picture in pixels (the monitor, or less with --scale)
+// kabe.resolution: vec2<f32>  size of the picture in pixels
 // kabe.mouse: vec2<f32>       cursor position in pixels, origin at the top left
 // kabe.time: f32              seconds since the start, back at 0 after each hour
 // kabe.delta: f32             seconds since the previous frame
