@@ -249,24 +249,33 @@ mod tests {
             if OTHER.iter().any(|name| path.ends_with(name)) {
                 continue;
             }
-            let wallpaper = Wallpaper::load(path.clone()).unwrap();
-            let start = match wallpaper.still([64, 36], 0) {
-                Ok(pixels) => pixels,
-                Err(error) if error.starts_with("cannot find a graphics adapter") => {
-                    eprintln!("skipping the wallpaper test: {error}");
-                    return;
+            let mut wallpaper = Wallpaper::load(path.clone()).unwrap();
+            // The speed of the manifest, then one that is not a whole number.
+            for speed in [None, Some("2.3")] {
+                if let Some(speed) = speed {
+                    let named = |(name, _): &&mut (String, String)| name == "speed";
+                    let value = wallpaper.defines.iter_mut().find(named);
+                    let value = value.unwrap_or_else(|| panic!("{} has no speed", path.display()));
+                    value.1 = speed.to_string();
                 }
-                Err(error) => panic!("{}: {error}", path.display()),
-            };
-            let second = wallpaper.still([64, 36], 1).unwrap();
-            let last = wallpaper.still([64, 36], 3599).unwrap();
-            // The step over the wrap is a step of one second, like the step after it.
-            let (step, wrap) = (difference(&start, &second), difference(&last, &start));
-            assert!(
-                wrap <= 2.0 * step + 0.5,
-                "{} jumps when the time starts again: {wrap} against {step}",
-                path.display()
-            );
+                let start = match wallpaper.still([64, 36], 0) {
+                    Ok(pixels) => pixels,
+                    Err(error) if error.starts_with("cannot find a graphics adapter") => {
+                        eprintln!("skipping the wallpaper test: {error}");
+                        return;
+                    }
+                    Err(error) => panic!("{}: {error}", path.display()),
+                };
+                let second = wallpaper.still([64, 36], 1).unwrap();
+                let last = wallpaper.still([64, 36], 3599).unwrap();
+                // The step over the wrap is a step of one second, like the step after it.
+                let (step, wrap) = (difference(&start, &second), difference(&last, &start));
+                assert!(
+                    wrap <= 2.0 * step + 0.5,
+                    "{} jumps when the time starts again: {wrap} against {step}",
+                    path.display()
+                );
+            }
         }
     }
 
