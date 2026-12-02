@@ -6,10 +6,12 @@ mod wayland;
 #[cfg(windows)]
 mod win32;
 
+use std::io::ErrorKind;
+use std::path::Path;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use kabe::pause::Rules;
+use kabe::settings::{self, Settings};
 use kabe::shader::{Language, Source};
 
 #[cfg(target_os = "linux")]
@@ -21,7 +23,11 @@ use win32::{restore, run};
 const NO_BACKEND: &str = "this platform has no wallpaper backend yet";
 
 #[cfg(not(any(windows, target_os = "linux")))]
-fn run(_source: Source<'_>, _rules: Rules, _end: Option<Instant>) -> Result<(), String> {
+fn run(
+    _source: Source<'_>,
+    _rules: kabe::pause::Rules,
+    _end: Option<Instant>,
+) -> Result<(), String> {
     Err(NO_BACKEND.to_string())
 }
 
@@ -40,7 +46,7 @@ fn main() -> ExitCode {
             println!("kabe {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
-        Ok(args::Parsed::Run(options)) => finish(run_shader(&options)),
+        Ok(args::Parsed::Run(options)) => finish(run_shader(options)),
         Ok(args::Parsed::Restore) => finish(restore()),
         Err(message) => {
             eprintln!("kabe: {message}\n\n{}", args::HELP);
@@ -49,13 +55,32 @@ fn main() -> ExitCode {
     }
 }
 
-fn run_shader(options: &args::Run) -> Result<(), String> {
-    let path = options.shader.display();
-    let language = Language::from_path(&options.shader).ok_or_else(|| {
+/// Reads the settings file `config`, or the one of the user when there is one.
+fn file_settings(config: Option<&Path>) -> Result<Settings, String> {
+    let user = || settings::user_path(|name| std::env::var_os(name));
+    let Some(path) = config.map(Path::to_path_buf).or_else(user) else {
+        return Ok(Settings::default());
+    };
+    match settings::load(&path) {
+        Ok(settings) => Ok(settings),
+        Err(error) if config.is_none() && error.kind() == ErrorKind::NotFound => {
+            Ok(Settings::default())
+        }
+        Err(error) => Err(format!(
+            "cannot read the settings in {}: {error}",
+            path.display()
+        )),
+    }
+}
+
+fn run_shader(options: args::Run) -> Result<(), String> {
+    let file = file_settings(options.config.as_deref())?;
+    let (shader, rules) = args::resolve(options.settings, file)?;
+    let path = shader.display();
+    let language = Language::from_path(&shader).ok_or_else(|| {
         format!("cannot tell the language of {path}: the name must end in .wgsl, .glsl or .frag")
     })?;
-    let text =
-        std::fs::read_to_string(&options.shader).map_err(|e| format!("cannot read {path}: {e}"))?;
+    let text = std::fs::read_to_string(&shader).map_err(|e| format!("cannot read {path}: {e}"))?;
     let source = Source {
         language,
         text: &text,
@@ -64,11 +89,6 @@ fn run_shader(options: &args::Run) -> Result<(), String> {
     let end = options
         .seconds
         .map(|seconds| Instant::now() + Duration::from_secs(seconds.get().into()));
-    let rules = Rules {
-        fps: options.fps,
-        pause_covered: options.pause_covered,
-        on_battery: options.on_battery,
-    };
     run(source, rules, end)
 }
 

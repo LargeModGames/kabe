@@ -3,7 +3,8 @@
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 
-use kabe::pause::OnBattery;
+use kabe::pause::{OnBattery, Rules};
+use kabe::settings::Settings;
 
 /// What the command line asks for.
 #[derive(Debug, PartialEq, Eq)]
@@ -19,18 +20,28 @@ pub enum Parsed {
 }
 
 /// The arguments of `kabe run`.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub struct Run {
-    /// The file of the wallpaper shader.
-    pub shader: PathBuf,
-    /// The frame limit in frames per second.
-    pub fps: NonZeroU32,
+    /// The settings that the command line gives.
+    pub settings: Settings,
     /// The run ends after this many seconds.
     pub seconds: Option<NonZeroU32>,
-    /// A monitor draws nothing while it is covered.
-    pub pause_covered: bool,
-    /// The rule for battery power.
-    pub on_battery: OnBattery,
+    /// The settings file to read in place of the one of the user.
+    pub config: Option<PathBuf>,
+}
+
+/// The shader and the rules of a run. The `given` settings win over the ones of the `file`.
+pub fn resolve(given: Settings, file: Settings) -> Result<(PathBuf, Rules), String> {
+    let settings = given.or(file);
+    let shader = settings
+        .shader
+        .ok_or("run needs a shader file: name one, or set `shader` in the settings file")?;
+    let rules = Rules {
+        fps: settings.fps.unwrap_or(DEFAULT_FPS),
+        pause_covered: settings.pause_covered.unwrap_or(true),
+        on_battery: settings.on_battery.unwrap_or(OnBattery::Pause),
+    };
+    Ok((shader, rules))
 }
 
 /// The frame limit when `--fps` is not given.
@@ -40,13 +51,13 @@ pub const DEFAULT_FPS: NonZeroU32 = NonZeroU32::new(60).unwrap();
 pub const HELP: &str = "\
 kabe: live shader wallpapers
 
-Usage: kabe run <SHADER> [--fps N] [--seconds N] [--covered RULE]
-                        [--battery RULE]
+Usage: kabe run [SHADER] [--fps N] [--seconds N] [--covered RULE]
+                         [--battery RULE] [--config FILE]
        kabe restore
        kabe [OPTIONS]
 
 Commands:
-  run <SHADER>         draw a shader as the wallpaper of each monitor: WGSL
+  run [SHADER]         draw a shader as the wallpaper of each monitor: WGSL
                        (.wgsl), or GLSL in the Shadertoy form (.glsl, .frag)
   restore              end a run and make the desktop normal again
 
@@ -57,6 +68,11 @@ Options for run:
                        covers: pause (default) or draw
       --battery RULE   on battery power: pause (default), draw, or N for a
                        limit of N frames per second
+      --config FILE    read the settings from FILE
+
+Settings:
+  The file kabe.toml in %APPDATA%\\kabe (Windows) or ~/.config/kabe (Linux)
+  can set shader, fps, covered and battery. An option of the command wins.
 
 Options:
   -h, --help           print this help
@@ -79,46 +95,41 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Parsed, String> {
 }
 
 fn parse_run(mut args: impl Iterator<Item = String>) -> Result<Parsed, String> {
-    let mut shader = None;
-    let mut fps = DEFAULT_FPS;
-    let mut seconds = None;
-    let mut pause_covered = true;
-    let mut on_battery = OnBattery::Pause;
+    let mut run = Run::default();
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--fps" => fps = positive(&mut args, "--fps")?,
-            "--seconds" => seconds = Some(positive(&mut args, "--seconds")?),
+            "--fps" => run.settings.fps = Some(positive(&mut args, "--fps")?),
+            "--seconds" => run.seconds = Some(positive(&mut args, "--seconds")?),
             "--covered" => {
-                pause_covered = match args.next().as_deref() {
-                    Some("pause") => true,
-                    Some("draw") => false,
+                run.settings.pause_covered = match args.next().as_deref() {
+                    Some("pause") => Some(true),
+                    Some("draw") => Some(false),
                     _ => return Err("--covered needs pause or draw".to_string()),
                 }
             }
             "--battery" => {
-                on_battery = match args.next().as_deref() {
-                    Some("pause") => OnBattery::Pause,
-                    Some("draw") => OnBattery::Draw,
-                    limit => limit
-                        .and_then(|limit| limit.parse().ok())
-                        .map(OnBattery::Limit)
-                        .ok_or("--battery needs pause, draw or a whole number above zero")?,
+                run.settings.on_battery = match args.next().as_deref() {
+                    Some("pause") => Some(OnBattery::Pause),
+                    Some("draw") => Some(OnBattery::Draw),
+                    limit => Some(
+                        limit
+                            .and_then(|limit| limit.parse().ok())
+                            .map(OnBattery::Limit)
+                            .ok_or("--battery needs pause, draw or a whole number above zero")?,
+                    ),
                 }
             }
-            _ if arg.starts_with('-') || shader.is_some() => {
+            "--config" => {
+                let file = args.next().ok_or("--config needs a settings file")?;
+                run.config = Some(PathBuf::from(file));
+            }
+            _ if arg.starts_with('-') || run.settings.shader.is_some() => {
                 return Err(format!("unknown argument {arg}"));
             }
-            _ => shader = Some(PathBuf::from(arg)),
+            _ => run.settings.shader = Some(PathBuf::from(arg)),
         }
     }
-    let shader = shader.ok_or("run needs a shader file")?;
-    Ok(Parsed::Run(Run {
-        shader,
-        fps,
-        seconds,
-        pause_covered,
-        on_battery,
-    }))
+    Ok(Parsed::Run(run))
 }
 
 fn positive(args: &mut impl Iterator<Item = String>, name: &str) -> Result<NonZeroU32, String> {
@@ -135,13 +146,15 @@ mod tests {
         parse(args.iter().map(|s| s.to_string()))
     }
 
-    fn run(shader: &str, fps: u32, seconds: Option<u32>) -> Result<Parsed, String> {
+    fn run(shader: Option<&str>, fps: Option<u32>, seconds: Option<u32>) -> Result<Parsed, String> {
         Ok(Parsed::Run(Run {
-            shader: PathBuf::from(shader),
-            fps: NonZeroU32::new(fps).unwrap(),
-            seconds: seconds.map(|s| NonZeroU32::new(s).unwrap()),
-            pause_covered: true,
-            on_battery: OnBattery::Pause,
+            settings: Settings {
+                shader: shader.map(PathBuf::from),
+                fps: fps.and_then(NonZeroU32::new),
+                ..Settings::default()
+            },
+            seconds: seconds.and_then(NonZeroU32::new),
+            config: None,
         }))
     }
 
@@ -179,30 +192,78 @@ mod tests {
             "--seconds",
             "--covered",
             "--battery",
+            "--config",
         ] {
             assert!(HELP.contains(text), "{text}");
         }
     }
 
     #[test]
-    fn run_reads_the_shader_with_the_default_limit() {
-        assert_eq!(parse_strs(&["run", "a.wgsl"]), run("a.wgsl", 60, None));
+    fn run_reads_the_shader() {
+        assert_eq!(
+            parse_strs(&["run", "a.wgsl"]),
+            run(Some("a.wgsl"), None, None)
+        );
+        assert_eq!(parse_strs(&["run"]), run(None, None, None));
     }
 
     #[test]
     fn run_reads_its_options_before_and_after_the_shader() {
         assert_eq!(
             parse_strs(&["run", "--fps", "30", "a.wgsl", "--seconds", "5"]),
-            run("a.wgsl", 30, Some(5))
+            run(Some("a.wgsl"), Some(30), Some(5))
         );
     }
 
     #[test]
-    fn run_without_a_shader_is_an_error() {
+    fn run_reads_the_name_of_a_settings_file() {
+        match parse_strs(&["run", "--config", "my.toml"]) {
+            Ok(Parsed::Run(run)) => assert_eq!(run.config, Some(PathBuf::from("my.toml"))),
+            other => panic!("{other:?}"),
+        }
         assert_eq!(
-            parse_strs(&["run", "--fps", "30"]),
-            Err("run needs a shader file".to_string())
+            parse_strs(&["run", "--config"]),
+            Err("--config needs a settings file".to_string())
         );
+    }
+
+    #[test]
+    fn the_command_line_wins_over_the_settings_file() {
+        let given = Settings {
+            fps: NonZeroU32::new(30),
+            ..Settings::default()
+        };
+        let file = Settings {
+            shader: Some(PathBuf::from("a.glsl")),
+            fps: NonZeroU32::new(144),
+            pause_covered: Some(false),
+            on_battery: Some(OnBattery::Draw),
+        };
+        let rules = Rules {
+            fps: NonZeroU32::new(30).unwrap(),
+            pause_covered: false,
+            on_battery: OnBattery::Draw,
+        };
+        assert_eq!(resolve(given, file), Ok((PathBuf::from("a.glsl"), rules)));
+    }
+
+    #[test]
+    fn a_run_with_no_settings_has_the_defaults_and_needs_a_shader() {
+        let given = Settings {
+            shader: Some(PathBuf::from("a.wgsl")),
+            ..Settings::default()
+        };
+        let rules = Rules {
+            fps: NonZeroU32::new(60).unwrap(),
+            pause_covered: true,
+            on_battery: OnBattery::Pause,
+        };
+        assert_eq!(
+            resolve(given, Settings::default()),
+            Ok((PathBuf::from("a.wgsl"), rules))
+        );
+        let error = resolve(Settings::default(), Settings::default()).unwrap_err();
+        assert!(error.starts_with("run needs a shader file"), "{error}");
     }
 
     #[test]
@@ -234,11 +295,11 @@ mod tests {
     #[test]
     fn run_reads_the_rule_for_a_covered_monitor() {
         let covered = |rule| match parse_strs(&["run", "a.wgsl", "--covered", rule]) {
-            Ok(Parsed::Run(run)) => Ok(run.pause_covered),
+            Ok(Parsed::Run(run)) => Ok(run.settings.pause_covered),
             other => Err(other),
         };
-        assert_eq!(covered("pause"), Ok(true));
-        assert_eq!(covered("draw"), Ok(false));
+        assert_eq!(covered("pause"), Ok(Some(true)));
+        assert_eq!(covered("draw"), Ok(Some(false)));
         for args in [
             &["run", "a.wgsl", "--covered", "maybe"][..],
             &["run", "a.wgsl", "--covered"],
@@ -253,14 +314,14 @@ mod tests {
     #[test]
     fn run_reads_the_rule_for_battery_power() {
         let battery = |rule| match parse_strs(&["run", "a.wgsl", "--battery", rule]) {
-            Ok(Parsed::Run(run)) => Ok(run.on_battery),
+            Ok(Parsed::Run(run)) => Ok(run.settings.on_battery),
             other => Err(other),
         };
-        assert_eq!(battery("pause"), Ok(OnBattery::Pause));
-        assert_eq!(battery("draw"), Ok(OnBattery::Draw));
+        assert_eq!(battery("pause"), Ok(Some(OnBattery::Pause)));
+        assert_eq!(battery("draw"), Ok(Some(OnBattery::Draw)));
         assert_eq!(
             battery("30"),
-            Ok(OnBattery::Limit(NonZeroU32::new(30).unwrap()))
+            Ok(Some(OnBattery::Limit(NonZeroU32::new(30).unwrap())))
         );
         for args in [
             &["run", "a.wgsl", "--battery", "0"][..],

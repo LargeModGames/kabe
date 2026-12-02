@@ -64,6 +64,15 @@ enum Battery {
 /// Reads the text of a settings file.
 pub fn parse(text: &str) -> Result<Settings, String> {
     let file: File = toml::from_str(text).map_err(|e| e.to_string())?;
+    // "C:\new\rain.glsl" in double quotes is valid TOML with a line feed and a return in it.
+    if let Some(shader) = &file.shader
+        && shader.to_string_lossy().contains(char::is_control)
+    {
+        return Err(
+            "`shader` has a control character: write a path with backslashes in single quotes"
+                .to_string(),
+        );
+    }
     Ok(Settings {
         shader: file.shader,
         fps: file.fps,
@@ -96,7 +105,10 @@ pub fn user_path(var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
     let config = if cfg!(windows) {
         set("APPDATA")
     } else {
-        set("XDG_CONFIG_HOME").or_else(|| Some(set("HOME")?.join(".config")))
+        // A value that is not absolute does not count, as the XDG specification says.
+        set("XDG_CONFIG_HOME")
+            .filter(|config| config.is_absolute())
+            .or_else(|| Some(set("HOME")?.join(".config")))
     };
     Some(config?.join("kabe").join("kabe.toml"))
 }
@@ -147,6 +159,16 @@ mod tests {
             let error = battery(text).unwrap_err();
             assert!(error.contains("a whole number above zero"), "{error}");
         }
+    }
+
+    #[test]
+    fn a_windows_path_in_double_quotes_is_an_error_when_it_has_escapes() {
+        let error = parse("shader = \"C:\\new\\rain.glsl\"").unwrap_err();
+        assert!(error.contains("single quotes"), "{error}");
+        assert_eq!(
+            parse("shader = 'C:\\new\\rain.glsl'").unwrap().shader,
+            Some(PathBuf::from("C:\\new\\rain.glsl"))
+        );
     }
 
     #[test]
@@ -219,8 +241,14 @@ mod tests {
         } else {
             let path = user_path(var(&[("XDG_CONFIG_HOME", "/x"), ("HOME", "/home/a")]));
             assert_eq!(path, Some(Path::new("/x").join(&file)));
-            let path = user_path(var(&[("XDG_CONFIG_HOME", ""), ("HOME", "/home/a")]));
-            assert_eq!(path, Some(Path::new("/home/a/.config").join(&file)));
+            for unset in ["", "relative/folder"] {
+                let path = user_path(move |name| match name {
+                    "XDG_CONFIG_HOME" => Some(OsString::from(unset)),
+                    "HOME" => Some(OsString::from("/home/a")),
+                    _ => None,
+                });
+                assert_eq!(path, Some(Path::new("/home/a/.config").join(&file)));
+            }
         }
         assert_eq!(user_path(var(&[])), None);
     }
