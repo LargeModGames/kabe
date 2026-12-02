@@ -1,0 +1,227 @@
+//! The settings file of a user.
+
+use std::ffi::OsString;
+use std::num::NonZeroU32;
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
+use crate::pause::OnBattery;
+
+/// The settings of a run. A value that nobody gave is `None`.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Settings {
+    /// The file of the wallpaper shader.
+    pub shader: Option<PathBuf>,
+    /// The frame limit in frames per second.
+    pub fps: Option<NonZeroU32>,
+    /// A monitor draws nothing while it is covered.
+    pub pause_covered: Option<bool>,
+    /// The rule for battery power.
+    pub on_battery: Option<OnBattery>,
+}
+
+impl Settings {
+    /// Takes each value that `self` does not have from `other`.
+    #[must_use]
+    pub fn or(self, other: Settings) -> Settings {
+        Settings {
+            shader: self.shader.or(other.shader),
+            fps: self.fps.or(other.fps),
+            pause_covered: self.pause_covered.or(other.pause_covered),
+            on_battery: self.on_battery.or(other.on_battery),
+        }
+    }
+}
+
+/// The keys of the settings file.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct File {
+    shader: Option<PathBuf>,
+    fps: Option<NonZeroU32>,
+    covered: Option<Rule>,
+    battery: Option<Battery>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Rule {
+    Pause,
+    Draw,
+}
+
+#[derive(Deserialize)]
+#[serde(
+    untagged,
+    expecting = "\"pause\", \"draw\" or a whole number above zero"
+)]
+enum Battery {
+    Rule(Rule),
+    Limit(NonZeroU32),
+}
+
+/// Reads the text of a settings file.
+pub fn parse(text: &str) -> Result<Settings, String> {
+    let file: File = toml::from_str(text).map_err(|e| e.to_string())?;
+    Ok(Settings {
+        shader: file.shader,
+        fps: file.fps,
+        pause_covered: file.covered.map(|rule| matches!(rule, Rule::Pause)),
+        on_battery: file.battery.map(|battery| match battery {
+            Battery::Rule(Rule::Pause) => OnBattery::Pause,
+            Battery::Rule(Rule::Draw) => OnBattery::Draw,
+            Battery::Limit(limit) => OnBattery::Limit(limit),
+        }),
+    })
+}
+
+/// Reads a settings file. A shader path in it counts from the folder of the file.
+pub fn load(path: &Path) -> Result<Settings, std::io::Error> {
+    let text = std::fs::read_to_string(path)?;
+    let mut settings = parse(&text).map_err(std::io::Error::other)?;
+    if let (Some(shader), Some(folder)) = (&mut settings.shader, path.parent()) {
+        *shader = folder.join(&*shader);
+    }
+    Ok(settings)
+}
+
+/// The settings file of the user, from the environment that `var` reads.
+pub fn user_path(var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    let set = |name| {
+        var(name)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+    };
+    let config = if cfg!(windows) {
+        set("APPDATA")
+    } else {
+        set("XDG_CONFIG_HOME").or_else(|| Some(set("HOME")?.join(".config")))
+    };
+    Some(config?.join("kabe").join("kabe.toml"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fps(rate: u32) -> Option<NonZeroU32> {
+        NonZeroU32::new(rate)
+    }
+
+    #[test]
+    fn a_file_with_each_key_is_read() {
+        let text = "shader = 'a.glsl'\nfps = 30\ncovered = \"draw\"\nbattery = \"pause\"\n";
+        assert_eq!(
+            parse(text),
+            Ok(Settings {
+                shader: Some(PathBuf::from("a.glsl")),
+                fps: fps(30),
+                pause_covered: Some(false),
+                on_battery: Some(OnBattery::Pause),
+            })
+        );
+    }
+
+    #[test]
+    fn each_key_is_optional() {
+        assert_eq!(parse(""), Ok(Settings::default()));
+        assert_eq!(
+            parse("covered = \"pause\""),
+            Ok(Settings {
+                pause_covered: Some(true),
+                ..Settings::default()
+            })
+        );
+    }
+
+    #[test]
+    fn the_battery_rule_is_a_word_or_a_frame_limit() {
+        let battery = |text: &str| parse(text).map(|settings| settings.on_battery);
+        assert_eq!(battery("battery = \"draw\""), Ok(Some(OnBattery::Draw)));
+        assert_eq!(
+            battery("battery = 30"),
+            Ok(Some(OnBattery::Limit(fps(30).unwrap())))
+        );
+        for text in ["battery = 0", "battery = \"low\"", "battery = 1.5"] {
+            let error = battery(text).unwrap_err();
+            assert!(error.contains("a whole number above zero"), "{error}");
+        }
+    }
+
+    #[test]
+    fn an_error_names_the_line() {
+        for text in [
+            "fps = 60\nnope = 1\n",
+            "fps = 60\ncovered = \"maybe\"\n",
+            "fps = 60\nfps = [1, 2\n",
+        ] {
+            let error = parse(text).unwrap_err();
+            assert!(error.contains("line 2"), "{error}");
+        }
+        assert!(parse("fps = 0").unwrap_err().contains("line 1"));
+    }
+
+    #[test]
+    fn a_value_that_is_given_wins_over_the_other_settings() {
+        let given = Settings {
+            fps: fps(30),
+            ..Settings::default()
+        };
+        let other = Settings {
+            shader: Some(PathBuf::from("a.wgsl")),
+            fps: fps(144),
+            pause_covered: Some(false),
+            on_battery: None,
+        };
+        assert_eq!(
+            given.or(other),
+            Settings {
+                shader: Some(PathBuf::from("a.wgsl")),
+                fps: fps(30),
+                pause_covered: Some(false),
+                on_battery: None,
+            }
+        );
+    }
+
+    #[test]
+    fn a_shader_path_counts_from_the_folder_of_the_file() {
+        let folder = std::env::temp_dir().join(format!("kabe-settings-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("kabe.toml");
+        std::fs::write(&file, "shader = \"shaders/a.glsl\"\n").unwrap();
+        let settings = load(&file);
+        let missing = load(&folder.join("no.toml"));
+        let _ = std::fs::remove_dir_all(&folder);
+        assert_eq!(
+            settings.unwrap().shader,
+            Some(folder.join("shaders/a.glsl"))
+        );
+        assert_eq!(missing.unwrap_err().kind(), std::io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn the_user_file_is_in_the_config_folder_of_the_platform() {
+        let var = |pairs: &'static [(&str, &str)]| {
+            move |name: &str| {
+                let value = pairs.iter().find(|(key, _)| *key == name)?.1;
+                Some(OsString::from(value))
+            }
+        };
+        let file = Path::new("kabe").join("kabe.toml");
+        if cfg!(windows) {
+            let path = user_path(var(&[("APPDATA", "C:/Users/a/AppData/Roaming")]));
+            assert_eq!(
+                path,
+                Some(Path::new("C:/Users/a/AppData/Roaming").join(&file))
+            );
+        } else {
+            let path = user_path(var(&[("XDG_CONFIG_HOME", "/x"), ("HOME", "/home/a")]));
+            assert_eq!(path, Some(Path::new("/x").join(&file)));
+            let path = user_path(var(&[("XDG_CONFIG_HOME", ""), ("HOME", "/home/a")]));
+            assert_eq!(path, Some(Path::new("/home/a/.config").join(&file)));
+        }
+        assert_eq!(user_path(var(&[])), None);
+    }
+}
