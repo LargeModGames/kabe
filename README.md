@@ -35,8 +35,9 @@ kabe run [wallpaper] [--fps N] [--scale N] [--covered RULE] [--battery RULE] [--
 ```
 
 A wallpaper is a shader file or a wallpaper folder (see below). The end of the file name
-says which language a shader has: `.wgsl` is WGSL, and `.glsl` and `.frag` are GLSL. Ctrl+C ends the run. `kabe restore` in another terminal
-ends it too.
+says which language a shader has: `.wgsl` is WGSL, and `.glsl` and `.frag` are GLSL.
+Ctrl+C ends the run. `kabe restore` in another terminal ends it too (see "Commands for a
+run").
 
 `--fps N` is the frame limit (60 when it is not given). A monitor that is slower than
 the frame limit draws at its own rate.
@@ -91,6 +92,39 @@ battery = "pause"      # or "draw", or a number: the frame limit on battery powe
 
 Each key is optional, and an option of the command line wins over the file. With `shader`
 in the file, `kabe run` needs no argument.
+
+A table `[monitor.NAME]` gives one monitor its own wallpaper and frame limit:
+
+```toml
+[monitor.DISPLAY2]
+shader = "calm.wgsl"
+fps = 30
+```
+
+NAME is the name that the system gives the monitor, such as `DISPLAY1` on Windows and
+`eDP-1` on Wayland. The end line of a run and `kabe status` show the names. A monitor with
+no table draws the main wallpaper. A wallpaper or `--fps` on the command line holds for
+each monitor.
+
+### Commands for a run
+
+A second `kabe` changes the run that is active:
+
+```
+kabe status
+kabe set <wallpaper> [--monitor NAME]
+kabe pause
+kabe resume
+kabe restore
+```
+
+- `kabe status` says what each monitor draws.
+- `kabe set` draws another wallpaper, on each monitor or with `--monitor` on one. A
+  wallpaper with an error leaves the old one in place. The settings file does not change.
+- `kabe pause` stops the drawing until `kabe resume`.
+- `kabe restore` ends the run.
+
+Only one run can be active for a user.
 
 ### Wallpaper folders
 

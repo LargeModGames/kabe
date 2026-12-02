@@ -33,3 +33,8 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
 - `kabe shot <wallpaper> <picture.png>` draws one frame of a wallpaper with no window and
   saves it as a PNG picture.
 - A value of `[define]` in `wallpaper.toml` can be a colour, such as `"#7aa2f7"`.
+- A table `[monitor.NAME]` in `kabe.toml` gives one monitor its own wallpaper and frame
+  limit.
+- `kabe set <wallpaper>`, `kabe pause`, `kabe resume` and `kabe status` change and show
+  the run that is active. `kabe set --monitor NAME` changes one monitor. Only one run
+  can be active for a user.
