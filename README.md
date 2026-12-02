@@ -106,11 +106,13 @@ shader = "star-field.glsl"   # a path counts from this folder
 [define]
 speed = 0.25
 steps = 20
+accent = "#7aa2f7"
 ```
 
-Only `shader` is needed. Each value of `[define]` is a number, `true` or `false`, and the
-shader reads it by its name: kabe puts `#define speed 0.25` before a GLSL shader and
-`const speed = 0.25;` before a WGSL shader. A shader that defines one of these names
+Only `shader` is needed. Each value of `[define]` is a number, `true`, `false` or a colour
+in the form `"#rrggbb"`. The shader reads it by its name: kabe puts `#define speed 0.25`
+before a GLSL shader and `const speed = 0.25;` before a WGSL shader. A colour is a `vec3`
+with parts from 0 to 1. A shader that defines one of these names
 itself gets an error, so take that line out of the shader. In GLSL, `true` and `false`
 work in the code of the shader (`if (fast)`), but not in `#if`: use `1` and `0` there.
 

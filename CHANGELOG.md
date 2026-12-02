@@ -32,3 +32,4 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
   percent of the monitor size, which is less work for the graphics card.
 - `kabe shot <wallpaper> <picture.png>` draws one frame of a wallpaper with no window and
   saves it as a PNG picture.
+- A value of `[define]` in `wallpaper.toml` can be a colour, such as `"#7aa2f7"`.
