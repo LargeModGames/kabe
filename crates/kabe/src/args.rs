@@ -25,6 +25,8 @@ pub struct Run {
     pub fps: NonZeroU32,
     /// The run ends after this many seconds.
     pub seconds: Option<NonZeroU32>,
+    /// A monitor draws nothing while it is covered.
+    pub pause_covered: bool,
 }
 
 /// The frame limit when `--fps` is not given.
@@ -34,22 +36,24 @@ pub const DEFAULT_FPS: NonZeroU32 = NonZeroU32::new(60).unwrap();
 pub const HELP: &str = "\
 kabe: live shader wallpapers
 
-Usage: kabe run <SHADER> [--fps N] [--seconds N]
+Usage: kabe run <SHADER> [--fps N] [--seconds N] [--covered RULE]
        kabe restore
        kabe [OPTIONS]
 
 Commands:
-  run <SHADER>       draw a shader as the wallpaper of each monitor:
-                     WGSL (.wgsl), or GLSL in the Shadertoy form (.glsl, .frag)
-  restore            end a run and make the desktop normal again
+  run <SHADER>         draw a shader as the wallpaper of each monitor: WGSL
+                       (.wgsl), or GLSL in the Shadertoy form (.glsl, .frag)
+  restore              end a run and make the desktop normal again
 
 Options for run:
-      --fps N        limit the frame rate to N frames per second (default 60)
-      --seconds N    end the run after N seconds
+      --fps N          limit the frame rate to N frames per second (default 60)
+      --seconds N      end the run after N seconds
+      --covered RULE   on a monitor that a full-screen window covers: pause
+                       (default) or draw
 
 Options:
-  -h, --help         print this help
-  -V, --version      print the version
+  -h, --help           print this help
+  -V, --version        print the version
 ";
 
 /// Reads the arguments after the program name.
@@ -71,10 +75,18 @@ fn parse_run(mut args: impl Iterator<Item = String>) -> Result<Parsed, String> {
     let mut shader = None;
     let mut fps = DEFAULT_FPS;
     let mut seconds = None;
+    let mut pause_covered = true;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--fps" => fps = positive(&mut args, "--fps")?,
             "--seconds" => seconds = Some(positive(&mut args, "--seconds")?),
+            "--covered" => {
+                pause_covered = match args.next().as_deref() {
+                    Some("pause") => true,
+                    Some("draw") => false,
+                    _ => return Err("--covered needs pause or draw".to_string()),
+                }
+            }
             _ if arg.starts_with('-') || shader.is_some() => {
                 return Err(format!("unknown argument {arg}"));
             }
@@ -86,6 +98,7 @@ fn parse_run(mut args: impl Iterator<Item = String>) -> Result<Parsed, String> {
         shader,
         fps,
         seconds,
+        pause_covered,
     }))
 }
 
@@ -108,6 +121,7 @@ mod tests {
             shader: PathBuf::from(shader),
             fps: NonZeroU32::new(fps).unwrap(),
             seconds: seconds.map(|s| NonZeroU32::new(s).unwrap()),
+            pause_covered: true,
         }))
     }
 
@@ -143,6 +157,7 @@ mod tests {
             "restore",
             "--fps",
             "--seconds",
+            "--covered",
         ] {
             assert!(HELP.contains(text), "{text}");
         }
@@ -193,6 +208,25 @@ mod tests {
             parse_strs(&["run", "a.wgsl", "--nope"]),
             Err("unknown argument --nope".to_string())
         );
+    }
+
+    #[test]
+    fn run_reads_the_rule_for_a_covered_monitor() {
+        let covered = |rule| match parse_strs(&["run", "a.wgsl", "--covered", rule]) {
+            Ok(Parsed::Run(run)) => Ok(run.pause_covered),
+            other => Err(other),
+        };
+        assert_eq!(covered("pause"), Ok(true));
+        assert_eq!(covered("draw"), Ok(false));
+        for args in [
+            &["run", "a.wgsl", "--covered", "maybe"][..],
+            &["run", "a.wgsl", "--covered"],
+        ] {
+            assert_eq!(
+                parse_strs(args),
+                Err("--covered needs pause or draw".to_string())
+            );
+        }
     }
 
     #[test]

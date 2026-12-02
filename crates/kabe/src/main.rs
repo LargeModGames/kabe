@@ -9,7 +9,7 @@ mod win32;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use kabe::pacing::Pacer;
+use kabe::pause::{OnBattery, Rules};
 use kabe::shader::{Language, Source};
 
 #[cfg(target_os = "linux")]
@@ -21,7 +21,7 @@ use win32::{restore, run};
 const NO_BACKEND: &str = "this platform has no wallpaper backend yet";
 
 #[cfg(not(any(windows, target_os = "linux")))]
-fn run(_source: Source<'_>, _pacer: Pacer, _end: Option<Instant>) -> Result<(), String> {
+fn run(_source: Source<'_>, _rules: Rules, _end: Option<Instant>) -> Result<(), String> {
     Err(NO_BACKEND.to_string())
 }
 
@@ -64,7 +64,12 @@ fn run_shader(options: &args::Run) -> Result<(), String> {
     let end = options
         .seconds
         .map(|seconds| Instant::now() + Duration::from_secs(seconds.get().into()));
-    run(source, Pacer::new(options.fps), end)
+    let rules = Rules {
+        fps: options.fps,
+        pause_covered: options.pause_covered,
+        on_battery: OnBattery::Draw,
+    };
+    run(source, rules, end)
 }
 
 fn finish(result: Result<(), String>) -> ExitCode {

@@ -2,11 +2,13 @@
 
 #![allow(unsafe_code)]
 
+use std::ffi::c_void;
 use std::num::NonZeroIsize;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use kabe::pacing::Pacer;
+use kabe::pause::{Paused, Rules};
 use kabe::shader::{Source, Uniforms, wrapped_time};
 use kabe::surface::Target;
 use wgpu::rwh::{RawDisplayHandle, RawWindowHandle, Win32WindowHandle, WindowsDisplayHandle};
@@ -15,18 +17,31 @@ use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR, ScreenTo
 use windows::Win32::System::Console::SetConsoleCtrlHandler;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowExW, FindWindowW,
-    GetCursorPos, LWA_ALPHA, MSG, PM_REMOVE, PeekMessageW, PostMessageW, RegisterClassW,
-    SMTO_NORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageTimeoutW,
-    SetLayeredWindowAttributes, SetWindowPos, WM_CLOSE, WM_DESTROY, WNDCLASSW, WS_CHILD,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumWindows, FindWindowExW,
+    FindWindowW, GWL_EXSTYLE, GetCursorPos, GetWindowLongPtrW, IsIconic, IsWindowVisible,
+    LWA_ALPHA, MSG, MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, PostMessageW, QS_ALLINPUT,
+    RegisterClassW, SMTO_NORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageTimeoutW,
+    SetLayeredWindowAttributes, SetWindowPos, WINDOW_EX_STYLE, WM_CLOSE, WM_DESTROY, WNDCLASSW,
+    WS_CHILD, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_VISIBLE,
 };
-use windows::core::{BOOL, PCWSTR, w};
+use windows::core::{BOOL, HRESULT, PCWSTR, w};
+
+// The `windows` crate has this call behind the feature `Win32_Graphics_Dwm`.
+windows::core::link!("dwmapi.dll" "system" fn DwmGetWindowAttribute(hwnd: HWND, attribute: u32, value: *mut c_void, size: u32) -> HRESULT);
+
+/// The attribute of a window that the shell hides, as on another virtual desktop.
+const DWMWA_CLOAKED: u32 = 14;
+
+/// The rectangle of a window that the user sees, without its resize borders.
+const DWMWA_EXTENDED_FRAME_BOUNDS: u32 = 9;
 
 const CLASS: PCWSTR = w!("kabe-wallpaper");
 
 /// Asks Progman to draw the system wallpaper in a child window of its own.
 const SPAWN_WORKER: u32 = 0x052C;
+
+/// The time between two checks of the pause rules.
+const POLL: Duration = Duration::from_millis(500);
 
 /// Set by Ctrl+C and by a wallpaper window that is asked to close or is destroyed.
 static STOP: AtomicBool = AtomicBool::new(false);
@@ -35,6 +50,8 @@ static STOP: AtomicBool = AtomicBool::new(false);
 struct Window {
     hwnd: HWND,
     size: [u32; 2],
+    /// The rectangle of the monitor in screen coordinates.
+    area: RECT,
 }
 
 impl Drop for Window {
@@ -51,6 +68,7 @@ struct Output {
     target: Target,
     window: Window,
     frames: u32,
+    paused: Paused,
 }
 
 impl Output {
@@ -88,6 +106,7 @@ impl Output {
             target,
             window,
             frames: 0,
+            paused: Paused::default(),
         })
     }
 
@@ -106,7 +125,7 @@ impl Output {
 }
 
 /// Draws `source` on each monitor until Ctrl+C, `kabe restore` or `end`.
-pub fn run(source: Source<'_>, mut pacer: Pacer, end: Option<Instant>) -> Result<(), String> {
+pub fn run(source: Source<'_>, rules: Rules, end: Option<Instant>) -> Result<(), String> {
     let progman = find_progman()?;
     unsafe {
         SendMessageTimeoutW(
@@ -169,11 +188,31 @@ pub fn run(source: Source<'_>, mut pacer: Pacer, end: Option<Instant>) -> Result
     let start = Instant::now();
     let mut last = start;
     let mut frame = 0u32;
+    let mut pacer = Pacer::new(rules.fps);
+    // The first check comes after the first frames, so each monitor has a picture.
+    let mut next_poll = start + POLL;
     loop {
         pump_messages();
         let now = Instant::now();
         if STOP.load(Ordering::Relaxed) || end.is_some_and(|end| now >= end) {
             break;
+        }
+        if now >= next_poll {
+            next_poll = now + POLL;
+            let areas: Vec<RECT> = outputs.iter().map(|output| output.window.area).collect();
+            for (output, covered) in outputs.iter_mut().zip(covered(progman, &areas)) {
+                let limit = rules.limit(covered, false);
+                output.paused.set(limit.is_none(), now);
+                if let Some(limit) = limit
+                    && pacer.fps() != limit
+                {
+                    pacer = Pacer::new(limit);
+                }
+            }
+        }
+        if outputs.iter().all(|output| output.paused.is_paused()) {
+            wait_for_message(end.map_or(next_poll, |end| end.min(next_poll)));
+            continue;
         }
         #[cfg(debug_assertions)]
         if panic_frame == Some(frame) {
@@ -191,7 +230,9 @@ pub fn run(source: Source<'_>, mut pacer: Pacer, end: Option<Instant>) -> Result
             frame,
         };
         for output in &mut outputs {
-            output.draw(cursor, uniforms)?;
+            if !output.paused.is_paused() {
+                output.draw(cursor, uniforms)?;
+            }
         }
         frame = frame.wrapping_add(1);
         last = now;
@@ -202,14 +243,17 @@ pub fn run(source: Source<'_>, mut pacer: Pacer, end: Option<Instant>) -> Result
         );
     }
 
-    let seconds = start.elapsed().as_secs_f64();
+    let now = Instant::now();
+    let seconds = (now - start).as_secs_f64();
     for (index, output) in outputs.iter().enumerate() {
         let [width, height] = output.window.size;
         println!(
-            "monitor {}: {width}x{height}, {} frames in {seconds:.1} s ({:.1} per second)",
+            "monitor {}: {width}x{height}, {} frames in {seconds:.1} s ({:.1} per second), \
+             paused {:.1} s",
             index + 1,
             output.frames,
-            f64::from(output.frames) / seconds
+            f64::from(output.frames) / seconds,
+            output.paused.total(now).as_secs_f64()
         );
     }
     Ok(())
@@ -285,6 +329,7 @@ fn create_window(
     let window = Window {
         hwnd,
         size: [width as u32, height as u32],
+        area: monitor,
     };
     unsafe {
         SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA).and_then(|()| {
@@ -301,6 +346,83 @@ fn create_window(
     }
     .map_err(|e| format!("cannot place the wallpaper window: {e}"))?;
     Ok(window)
+}
+
+/// The state of one scan of the top-level windows.
+struct Scan<'a> {
+    progman: HWND,
+    areas: &'a [RECT],
+    covered: Vec<bool>,
+}
+
+/// Says for each area if one window of another program hides all of it.
+fn covered(progman: HWND, areas: &[RECT]) -> Vec<bool> {
+    let mut scan = Scan {
+        progman,
+        areas,
+        covered: vec![false; areas.len()],
+    };
+    unsafe {
+        // The scan stops early, and then EnumWindows reports an error.
+        let _ = EnumWindows(Some(visit), LPARAM(&raw mut scan as isize));
+    }
+    scan.covered
+}
+
+unsafe extern "system" fn visit(hwnd: HWND, scan: LPARAM) -> BOOL {
+    let scan = unsafe { &mut *(scan.0 as *mut Scan) };
+    // The windows come from front to back, and a window behind the desktop hides nothing.
+    if hwnd == scan.progman {
+        return false.into();
+    }
+    if let Some(rect) = opaque_rect(hwnd) {
+        for (covered, area) in scan.covered.iter_mut().zip(scan.areas) {
+            // A full-screen browser gets 1 pixel smaller when it loses the focus.
+            *covered |= rect.left <= area.left + 1
+                && rect.top <= area.top + 1
+                && rect.right >= area.right - 1
+                && rect.bottom >= area.bottom - 1;
+        }
+    }
+    scan.covered.contains(&false).into()
+}
+
+/// The rectangle of a window that hides what is behind it.
+fn opaque_rect(hwnd: HWND) -> Option<RECT> {
+    unsafe {
+        if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+            return None;
+        }
+        // Overlays and tool windows can have a full-screen rectangle that shows the desktop.
+        let style = WINDOW_EX_STYLE(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32);
+        if (style & (WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW)).0 != 0 {
+            return None;
+        }
+        let mut cloaked = 0u32;
+        let read = DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, (&raw mut cloaked).cast(), 4);
+        if read.is_err() || cloaked != 0 {
+            return None;
+        }
+        let mut rect = RECT::default();
+        let size = size_of::<RECT>() as u32;
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            (&raw mut rect).cast(),
+            size,
+        )
+        .ok()
+        .ok()?;
+        Some(rect)
+    }
+}
+
+/// Waits for a window message, at most until `until`.
+fn wait_for_message(until: Instant) {
+    let millis = until.saturating_duration_since(Instant::now()).as_millis() as u32 + 1;
+    unsafe {
+        let _ = MsgWaitForMultipleObjects(None, false, millis, QS_ALLINPUT);
+    }
 }
 
 fn pump_messages() {

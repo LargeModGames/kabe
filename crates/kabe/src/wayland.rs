@@ -10,6 +10,7 @@ use std::ptr::NonNull;
 use std::time::{Duration, Instant};
 
 use kabe::pacing::Pacer;
+use kabe::pause::Rules;
 use kabe::shader::{Language, Source, Uniforms, wrapped_time};
 use kabe::surface::Target;
 use smithay_client_toolkit::compositor::{CompositorHandler, CompositorState, FrameCallbackData};
@@ -393,7 +394,7 @@ delegate_registry!(App);
 delegate_dispatch2!(App);
 
 /// Draws `source` on each output until `kabe restore` or `end`.
-pub fn run(source: Source<'_>, pacer: Pacer, end: Option<Instant>) -> Result<(), String> {
+pub fn run(source: Source<'_>, rules: Rules, end: Option<Instant>) -> Result<(), String> {
     let path = socket_path()?;
     if UnixStream::connect(&path).is_ok() {
         return Err("a run is active already: `kabe restore` ends it".to_string());
@@ -442,7 +443,7 @@ pub fn run(source: Source<'_>, pacer: Pacer, end: Option<Instant>) -> Result<(),
         queue,
         language: source.language,
         source: source.text.to_string(),
-        pacer,
+        pacer: Pacer::new(rules.fps),
         start: Instant::now(),
         outputs: Vec::new(),
         stop: false,
