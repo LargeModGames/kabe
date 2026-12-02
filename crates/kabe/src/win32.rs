@@ -2,7 +2,6 @@
 
 #![allow(unsafe_code)]
 
-use std::ffi::c_void;
 use std::num::{NonZeroIsize, NonZeroU32};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -13,12 +12,16 @@ use kabe::shader::{Source, Uniforms, wrapped_time};
 use kabe::surface::Target;
 use wgpu::rwh::{RawDisplayHandle, RawWindowHandle, Win32WindowHandle, WindowsDisplayHandle};
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{
+    DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
+};
 use windows::Win32::Graphics::Gdi::{
     DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplayMonitors, EnumDisplaySettingsW, GetMonitorInfoW,
     HDC, HMONITOR, MONITORINFOEXW, ScreenToClient,
 };
 use windows::Win32::System::Console::SetConsoleCtrlHandler;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumWindows, FindWindowExW,
     FindWindowW, GWL_EXSTYLE, GetCursorPos, GetWindowLongPtrW, IsIconic, IsWindowVisible,
@@ -27,20 +30,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetLayeredWindowAttributes, SetWindowPos, WINDOW_EX_STYLE, WM_CLOSE, WM_DESTROY, WNDCLASSW,
     WS_CHILD, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_VISIBLE,
 };
-use windows::core::{BOOL, HRESULT, PCWSTR, w};
-
-// The `windows` crate has this call behind the feature `Win32_Graphics_Dwm`.
-windows::core::link!("dwmapi.dll" "system" fn DwmGetWindowAttribute(hwnd: HWND, attribute: u32, value: *mut c_void, size: u32) -> HRESULT);
-
-/// The attribute of a window that the shell hides, as on another virtual desktop.
-const DWMWA_CLOAKED: u32 = 14;
-
-/// The rectangle of a window that the user sees, without its resize borders.
-const DWMWA_EXTENDED_FRAME_BOUNDS: u32 = 9;
-
-// The `windows` crate has this call behind the feature `Win32_System_Power`. The status has
-// 12 bytes, and the first one is the state of the charger.
-windows::core::link!("kernel32.dll" "system" fn GetSystemPowerStatus(status: *mut [u8; 12]) -> BOOL);
+use windows::core::{BOOL, PCWSTR, w};
 
 const CLASS: PCWSTR = w!("kabe-wallpaper");
 
@@ -452,11 +442,13 @@ fn opaque_rect(hwnd: HWND) -> Option<RECT> {
         if (style & (WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW)).0 != 0 {
             return None;
         }
+        // The shell cloaks a window that it hides, as on another virtual desktop.
         let mut cloaked = 0u32;
         let read = DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, (&raw mut cloaked).cast(), 4);
         if read.is_err() || cloaked != 0 {
             return None;
         }
+        // These bounds are what the user sees: they leave out the resize borders.
         let mut rect = RECT::default();
         let size = size_of::<RECT>() as u32;
         DwmGetWindowAttribute(
@@ -465,7 +457,6 @@ fn opaque_rect(hwnd: HWND) -> Option<RECT> {
             (&raw mut rect).cast(),
             size,
         )
-        .ok()
         .ok()?;
         Some(rect)
     }
@@ -477,9 +468,9 @@ fn on_battery() -> bool {
     if let Some(supplies) = std::env::var_os("KABE_TEST_SUPPLIES") {
         return kabe::power::on_battery(std::path::Path::new(&supplies));
     }
-    let mut status = [0u8; 12];
+    let mut status = SYSTEM_POWER_STATUS::default();
     // 0: the charger is offline. 1: it is online. 255: not known.
-    unsafe { GetSystemPowerStatus(&mut status) }.as_bool() && status[0] == 0
+    unsafe { GetSystemPowerStatus(&mut status) }.is_ok() && status.ACLineStatus == 0
 }
 
 /// Waits for a window message, at most until `until`.
