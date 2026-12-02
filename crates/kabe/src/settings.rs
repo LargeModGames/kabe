@@ -89,6 +89,18 @@ enum Battery {
 /// Reads the text of a settings file.
 pub fn parse(text: &str) -> Result<Settings, String> {
     let file: File = toml::from_str(text).map_err(|e| e.to_string())?;
+    // The names of the systems have no fixed case, so two tables must differ in more.
+    let mut names: Vec<&String> = file.monitor.keys().collect();
+    names.sort_by_key(|name| name.to_ascii_lowercase());
+    if let Some(pair) = names
+        .windows(2)
+        .find(|pair| pair[0].eq_ignore_ascii_case(pair[1]))
+    {
+        return Err(format!(
+            "the tables [monitor.{}] and [monitor.{}] name the same monitor",
+            pair[0], pair[1]
+        ));
+    }
     let own = file.monitor.values().map(|monitor| &monitor.shader);
     for shader in own.chain([&file.shader]).flatten() {
         plain_path(shader)?;
@@ -233,6 +245,8 @@ mod tests {
         assert!(error.contains("line 2"), "{error}");
         let error = parse("[monitor.DISPLAY2]\nshader = \"C:\\new.glsl\"\n").unwrap_err();
         assert!(error.contains("single quotes"), "{error}");
+        let error = parse("[monitor.eDP-1]\nfps = 30\n[monitor.edp-1]\nfps = 24\n").unwrap_err();
+        assert!(error.contains("name the same monitor"), "{error}");
     }
 
     #[test]
