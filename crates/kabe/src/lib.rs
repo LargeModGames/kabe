@@ -2,6 +2,7 @@
 
 pub mod pacing;
 pub mod pause;
+pub mod power;
 pub mod render;
 pub mod shader;
 pub mod surface;
