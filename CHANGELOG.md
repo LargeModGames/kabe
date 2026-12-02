@@ -18,3 +18,5 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
   a long run.
 - `kabe run` draws GLSL shaders in the Shadertoy form (one pass, no textures). The end of
   the file name selects the language: `.wgsl` for WGSL, `.glsl` or `.frag` for GLSL.
+- `kabe run` stops drawing on a monitor while a full-screen window covers it
+  (`--covered`), and it pauses or limits the frame rate on battery power (`--battery`).

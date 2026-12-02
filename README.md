@@ -31,7 +31,7 @@ On Linux, the build needs the Wayland client library (the package `wayland` on A
 On Windows 11 (24H2 or newer), or on a Wayland compositor with `wlr-layer-shell`:
 
 ```
-kabe run <shader> [--fps N]
+kabe run <shader> [--fps N] [--covered RULE] [--battery RULE]
 ```
 
 The end of the file name says which language the shader has: `.wgsl` is WGSL, and
@@ -44,6 +44,25 @@ On Wayland:
 - `kabe.mouse` and `iMouse` follow the pointer only where no window covers the wallpaper.
 - Stop other wallpaper programs first. A surface of another program on the background
   layer can cover the shader.
+
+### Pause rules
+
+kabe stops drawing when nobody can see the wallpaper, and on battery power. The last
+picture stays on the screen. The clock of the shader does not stop, so the picture jumps
+ahead when kabe draws again.
+
+- **A covered monitor.** A monitor draws nothing while a full-screen window covers all of
+  it. The other monitors draw on. `--covered draw` turns this rule off.
+  - On Windows, kabe looks at the windows two times a second. A full-screen window that
+    lets the desktop show through, such as a terminal with a see-through background,
+    counts as a cover too.
+  - On Wayland, the compositor tells kabe for each frame if it was shown
+    (`wp_presentation`). A covered monitor draws two frames a second to ask again. With a
+    compositor that does not have this protocol, no monitor pauses.
+- **Battery power.** On battery power kabe draws nothing (`--battery pause`, the
+  default). A run that starts on battery power shows its first picture and stops there.
+  `--battery draw` draws as on mains power, and `--battery N` draws at most N frames per
+  second.
 
 ### WGSL
 
