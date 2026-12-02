@@ -21,6 +21,8 @@ pub enum RenderError {
     },
     /// The graphics adapter cannot draw on the surface.
     Surface,
+    /// A side of a still is 0 or above this limit of the graphics adapter.
+    Size(u32),
 }
 
 impl From<ShaderError> for RenderError {
@@ -41,6 +43,12 @@ impl fmt::Display for RenderError {
                 )
             }
             Self::Surface => f.write_str("the graphics adapter cannot draw on the surface"),
+            Self::Size(limit) => {
+                write!(
+                    f,
+                    "each side of the picture must be from 1 to {limit} pixels"
+                )
+            }
         }
     }
 }
@@ -49,7 +57,7 @@ impl std::error::Error for RenderError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Shader(err) => Some(err),
-            Self::Pipeline(_) | Self::FormatMismatch { .. } | Self::Surface => None,
+            Self::Pipeline(_) | Self::FormatMismatch { .. } | Self::Surface | Self::Size(_) => None,
         }
     }
 }
@@ -73,6 +81,9 @@ pub fn open(backends: wgpu::Backends) -> Result<Gpu, String> {
             .map_err(|e| format!("cannot open the graphics adapter: {e}"))?;
     Ok((instance, adapter, device, queue))
 }
+
+/// The texture format of a renderer that makes stills.
+pub const STILL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 /// Renders one wallpaper shader into caller-supplied textures.
 #[derive(Debug)]
@@ -195,6 +206,111 @@ impl Renderer {
         self.queue.submit([encoder.finish()]);
         Ok(())
     }
+
+    /// Draws one frame off screen as RGBA bytes, row by row from the top. Needs [`STILL_FORMAT`].
+    pub fn still(&self, size: [u32; 2], uniforms: &Uniforms) -> Result<Vec<u8>, RenderError> {
+        if self.format != STILL_FORMAT {
+            return Err(RenderError::FormatMismatch {
+                expected: STILL_FORMAT,
+                actual: self.format,
+            });
+        }
+        let limit = self.device.limits().max_texture_dimension_2d;
+        if size.iter().any(|side| !(1..=limit).contains(side)) {
+            return Err(RenderError::Size(limit));
+        }
+        // A picture that is too large for the graphics memory is an error, not a panic.
+        let oom_scope = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let internal_scope = self.device.push_error_scope(wgpu::ErrorFilter::Internal);
+        let validation_scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let texture = offscreen(&self.device, size, self.format);
+        let pixels = self
+            .render(&texture, uniforms)
+            .and_then(|()| read_pixels(&self.device, &self.queue, &texture));
+        let validation_err = pollster::block_on(validation_scope.pop());
+        let internal_err = pollster::block_on(internal_scope.pop());
+        let oom_err = pollster::block_on(oom_scope.pop());
+        if let Some(err) = validation_err.or(internal_err).or(oom_err) {
+            return Err(RenderError::Pipeline(err.to_string()));
+        }
+        pixels
+    }
+}
+
+/// A texture that a renderer can draw into and that can be read back.
+fn offscreen(device: &wgpu::Device, size: [u32; 2], format: wgpu::TextureFormat) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("kabe-still"),
+        size: wgpu::Extent3d {
+            width: size[0],
+            height: size[1],
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    })
+}
+
+/// Reads the bytes of a texture with four bytes for each pixel, row by row.
+fn read_pixels(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+) -> Result<Vec<u8>, RenderError> {
+    let size = texture.size();
+    let row = size.width as usize * 4;
+    // The rows of the copy are padded to a multiple of 256 bytes.
+    let padded = size.width * 4;
+    let padded =
+        padded.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+    let staging = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("kabe-still-readback"),
+        size: u64::from(padded) * u64::from(size.height),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    encoder.copy_texture_to_buffer(
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        wgpu::TexelCopyBufferInfo {
+            buffer: &staging,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(padded),
+                rows_per_image: Some(size.height),
+            },
+        },
+        size,
+    );
+    queue.submit([encoder.finish()]);
+
+    let failed =
+        |e: &dyn fmt::Display| RenderError::Pipeline(format!("cannot read the picture: {e}"));
+    let slice = staging.slice(..);
+    let (sender, receiver) = std::sync::mpsc::channel();
+    slice.map_async(wgpu::MapMode::Read, move |result| {
+        let _ = sender.send(result);
+    });
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .map_err(|e| failed(&e))?;
+    match receiver.recv() {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => return Err(failed(&e)),
+        Err(e) => return Err(failed(&e)),
+    }
+    let mapped = slice.get_mapped_range().map_err(|e| failed(&e))?;
+    let rows = mapped.chunks_exact(padded as usize);
+    Ok(rows.flat_map(|padded| &padded[..row]).copied().collect())
 }
 
 fn create_pipeline(
@@ -258,7 +374,7 @@ fn create_pipeline(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Mutex, MutexGuard, OnceLock, mpsc};
+    use std::sync::{Mutex, MutexGuard, OnceLock};
 
     use super::*;
 
@@ -297,20 +413,7 @@ mod tests {
         height: u32,
         format: wgpu::TextureFormat,
     ) -> wgpu::Texture {
-        device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("test-target"),
-            size: wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-        })
+        offscreen(device, [width, height], format)
     }
 
     fn read_rgba8_pixels(
@@ -318,61 +421,41 @@ mod tests {
         queue: &wgpu::Queue,
         texture: &wgpu::Texture,
     ) -> Vec<[u8; 4]> {
-        let size = texture.size();
-        let bytes_per_pixel = 4_u32;
-        let unpadded_row = size.width * bytes_per_pixel;
-        let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-        let padded_row = unpadded_row.div_ceil(align) * align;
-        let buffer_size = u64::from(padded_row) * u64::from(size.height);
+        let bytes = read_pixels(device, queue, texture).unwrap();
+        bytes.as_chunks::<4>().0.to_vec()
+    }
 
-        let staging = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("test-readback"),
-            size: buffer_size,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        encoder.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
-                texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::TexelCopyBufferInfo {
-                buffer: &staging,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(padded_row),
-                    rows_per_image: Some(size.height),
-                },
-            },
-            size,
+    #[test]
+    fn a_still_has_the_pixels_of_one_frame() {
+        let Some(gpu) = shared_gpu() else {
+            eprintln!("skipping GPU render test: no compatible adapter found");
+            return;
+        };
+        let source = "fn main_image(p: vec2<f32>) -> vec4<f32> { return vec4<f32>(p.x / 4.0, 0.0, kabe.time, 1.0); }";
+        let renderer = Renderer::new(
+            gpu.device.clone(),
+            gpu.queue.clone(),
+            STILL_FORMAT,
+            Source::wgsl(source),
+        )
+        .unwrap();
+        let uniforms = Uniforms {
+            resolution: [3.0, 2.0],
+            mouse: [0.0, 0.0],
+            time: 1.0,
+            delta: 0.0,
+            frame: 0,
+        };
+        let pixels = renderer.still([3, 2], &uniforms).unwrap();
+        // The centre of the first pixel is at x = 0.5, so its red is 0.5 / 4.
+        let row = [32, 0, 255, 255, 96, 0, 255, 255, 159, 0, 255, 255];
+        assert_eq!(pixels, [row, row].concat());
+        assert_eq!(
+            renderer.still([0, 2], &uniforms),
+            Err(RenderError::Size(
+                gpu.device.limits().max_texture_dimension_2d
+            ))
         );
-        queue.submit([encoder.finish()]);
-
-        let slice = staging.slice(..);
-        let (tx, rx) = mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |res| {
-            let _ = tx.send(res);
-        });
-        device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .expect("device poll");
-        rx.recv().expect("map callback").expect("map_async");
-
-        let mapped = slice.get_mapped_range().expect("get_mapped_range");
-        let mut pixels = Vec::with_capacity((size.width * size.height) as usize);
-        for row in 0..size.height as usize {
-            let start = row * padded_row as usize;
-            for col in 0..size.width as usize {
-                let px = start + col * 4;
-                pixels.push([mapped[px], mapped[px + 1], mapped[px + 2], mapped[px + 3]]);
-            }
-        }
-        drop(mapped);
-        staging.unmap();
-        pixels
     }
 
     #[test]
