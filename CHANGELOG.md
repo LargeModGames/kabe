@@ -27,3 +27,4 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
   An option of the command line wins over the file.
 - A wallpaper can be a folder with a shader and the file `wallpaper.toml`. The file names
   the shader and can give it values (`[define]`).
+- The wallpaper "Star Nest" by Pablo Roman Andrioli, in `wallpapers/star-nest`.

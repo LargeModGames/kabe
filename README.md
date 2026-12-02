@@ -107,6 +107,13 @@ shader reads it by its name: kabe puts `#define speed 0.25` before a GLSL shader
 itself gets an error, so take that line out of the shader. In GLSL, `true` and `false`
 work in the code of the shader (`if (fast)`), but not in `#if`: use `1` and `0` there.
 
+The repository has one wallpaper folder, [wallpapers/star-nest](wallpapers/star-nest):
+"Star Nest" by Pablo Roman Andrioli.
+
+```
+kabe run wallpapers/star-nest
+```
+
 ### WGSL
 
 A WGSL wallpaper shader defines `main_image`. It reads the uniform block `kabe`:
@@ -156,3 +163,7 @@ alpha value of `fragColor` is not used. The differences from Shadertoy:
 kabe is licensed under the GNU General Public License, version 3 or later
 ([LICENSE](LICENSE)), with an additional permission to link the Steamworks SDK
 ([LICENSE-EXCEPTION](LICENSE-EXCEPTION)). Contributions are licensed the same way.
+
+A wallpaper in `wallpapers/` can have its own license. "Star Nest" by Pablo Roman
+Andrioli is under the MIT license
+([wallpapers/star-nest/LICENSE](wallpapers/star-nest/LICENSE)).
