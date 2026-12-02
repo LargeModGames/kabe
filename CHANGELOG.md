@@ -20,3 +20,4 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
   the file name selects the language: `.wgsl` for WGSL, `.glsl` or `.frag` for GLSL.
 - `kabe run` stops drawing on a monitor while a full-screen window covers it
   (`--covered`), and it pauses or limits the frame rate on battery power (`--battery`).
+- On Windows too, a monitor that is slower than the frame limit draws at its own rate.

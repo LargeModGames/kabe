@@ -38,9 +38,11 @@ The end of the file name says which language the shader has: `.wgsl` is WGSL, an
 `.glsl` and `.frag` are GLSL. Ctrl+C ends the run. `kabe restore` in another terminal
 ends it too.
 
+`--fps N` is the frame limit (60 when it is not given). A monitor that is slower than
+the frame limit draws at its own rate.
+
 On Wayland:
 
-- A monitor that is slower than the frame limit draws at its own rate.
 - `kabe.mouse` and `iMouse` follow the pointer only where no window covers the wallpaper.
 - Stop other wallpaper programs first. A surface of another program on the background
   layer can cover the shader.
