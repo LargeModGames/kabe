@@ -17,7 +17,8 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::Graphics::Gdi::{
     DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplayMonitors, EnumDisplaySettingsW, GetMonitorInfoW,
-    HDC, HMONITOR, MONITORINFOEXW, ScreenToClient,
+    HDC, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MONITORINFOEXW, MonitorFromWindow,
+    ScreenToClient,
 };
 use windows::Win32::System::Console::SetConsoleCtrlHandler;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -54,6 +55,25 @@ struct Window {
 }
 
 impl Window {
+    /// The part of the monitor that a maximized window fills: all but the taskbar.
+    fn work_area(&self) -> RECT {
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let known = unsafe {
+            GetMonitorInfoW(
+                MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST),
+                &mut info,
+            )
+        };
+        if known.as_bool() {
+            info.rcWork
+        } else {
+            self.area
+        }
+    }
+
     /// The highest frame limit that makes sense: the monitor shows no more frames.
     fn cap(&self) -> NonZeroU32 {
         let mut mode = DEVMODEW {
@@ -244,7 +264,7 @@ pub fn run(source: Source<'_>, rules: Rules, end: Option<Instant>) -> Result<(),
         if now >= next_poll {
             next_poll = now + POLL;
             let on_battery = on_battery();
-            let areas: Vec<RECT> = outputs.iter().map(|output| output.window.area).collect();
+            let areas: Vec<RECT> = outputs.iter().map(|o| o.window.work_area()).collect();
             for (output, covered) in outputs.iter_mut().zip(covered(progman, &areas)) {
                 output.apply(rules.limit(covered, on_battery), now);
             }

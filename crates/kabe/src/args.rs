@@ -53,8 +53,8 @@ Commands:
 Options for run:
       --fps N          limit the frame rate to N frames per second (default 60)
       --seconds N      end the run after N seconds
-      --covered RULE   on a monitor that a full-screen window covers: pause
-                       (default) or draw
+      --covered RULE   on a monitor that a full-screen or maximized window
+                       covers: pause (default) or draw
       --battery RULE   on battery power: pause (default), draw, or N for a
                        limit of N frames per second
 
