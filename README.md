@@ -176,6 +176,13 @@ Each of these takes all its colours from three values of its `wallpaper.toml`:
 light). Change them to the colours of your theme. Each one moves slowly and repeats within the
 hour, so it shows no jump when the clock of the shader starts again.
 
+The value `speed` in the `[define]` table says how fast a wallpaper moves. At 1, the
+slowest, its slowest motion (the light, the sun patch, the turn of the detector) takes
+one hour. At 6 it takes ten minutes. Everything in the picture gets faster with it, and
+above about 6 some of the pictures are no longer calm. Each motion is rounded to a whole
+number of turns in the hour, so the picture repeats within the hour at each speed. A
+value below 1 counts as 1. A change needs a new `kabe run` or `kabe set`.
+
 The ninth is [wallpapers/star-nest](wallpapers/star-nest): "Star Nest" by Pablo Roman
 Andrioli.
 
