@@ -558,18 +558,7 @@ pub fn run(
     let display = NonNull::new(conn.backend().display_ptr().cast::<c_void>())
         .ok_or("the Wayland connection has no display handle")?;
 
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::VULKAN,
-        ..wgpu::InstanceDescriptor::new_without_display_handle()
-    });
-    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::HighPerformance,
-        ..Default::default()
-    }))
-    .map_err(|e| format!("cannot find a graphics adapter: {e}"))?;
-    let (device, queue) =
-        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-            .map_err(|e| format!("cannot open the graphics adapter: {e}"))?;
+    let (instance, adapter, device, queue) = kabe::render::open(wgpu::Backends::VULKAN)?;
 
     let mut app = App {
         registry: RegistryState::new(&globals),

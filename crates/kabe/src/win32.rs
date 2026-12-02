@@ -224,18 +224,8 @@ pub fn run(
         .map_err(|e| format!("cannot handle Ctrl+C: {e}"))?;
 
     // DX12 is the native path of the Windows compositor. WGPU_BACKEND selects another one.
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::from_env().unwrap_or(wgpu::Backends::DX12),
-        ..wgpu::InstanceDescriptor::new_without_display_handle()
-    });
-    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::HighPerformance,
-        ..Default::default()
-    }))
-    .map_err(|e| format!("cannot find a graphics adapter: {e}"))?;
-    let (device, queue) =
-        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-            .map_err(|e| format!("cannot open the graphics adapter: {e}"))?;
+    let backends = wgpu::Backends::from_env().unwrap_or(wgpu::Backends::DX12);
+    let (instance, adapter, device, queue) = kabe::render::open(backends)?;
 
     // DX12 stretches a picture that is smaller than its window. Vulkan does not.
     let scale = if scale < FULL_SCALE && adapter.get_info().backend != wgpu::Backend::Dx12 {

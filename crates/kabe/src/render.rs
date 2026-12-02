@@ -54,6 +54,26 @@ impl std::error::Error for RenderError {
     }
 }
 
+/// The graphics objects that [`open`] gives.
+pub type Gpu = (wgpu::Instance, wgpu::Adapter, wgpu::Device, wgpu::Queue);
+
+/// Opens the fast graphics adapter of `backends`.
+pub fn open(backends: wgpu::Backends) -> Result<Gpu, String> {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends,
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    });
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        ..Default::default()
+    }))
+    .map_err(|e| format!("cannot find a graphics adapter: {e}"))?;
+    let (device, queue) =
+        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+            .map_err(|e| format!("cannot open the graphics adapter: {e}"))?;
+    Ok((instance, adapter, device, queue))
+}
+
 /// Renders one wallpaper shader into caller-supplied textures.
 #[derive(Debug)]
 pub struct Renderer {
