@@ -31,7 +31,7 @@ On Linux, the build needs the Wayland client library (the package `wayland` on A
 On Windows 11 (24H2 or newer), or on a Wayland compositor with `wlr-layer-shell`:
 
 ```
-kabe run <shader> [--fps N] [--covered RULE] [--battery RULE]
+kabe run [shader] [--fps N] [--covered RULE] [--battery RULE] [--config FILE]
 ```
 
 The end of the file name says which language the shader has: `.wgsl` is WGSL, and
@@ -66,6 +66,23 @@ ahead when kabe draws again.
   default). A run that starts on battery power shows its first picture and stops there.
   `--battery draw` draws as on mains power, and `--battery N` draws at most N frames per
   second.
+
+### Settings file
+
+`kabe run` reads its settings from the file `kabe.toml`. It looks for the file in
+`%APPDATA%\kabe` on Windows, and in `$XDG_CONFIG_HOME/kabe` or `~/.config/kabe` on Linux.
+`--config FILE` names another file.
+
+```toml
+shader = "star.glsl"   # a path counts from the folder of this file
+# shader = 'C:\wallpapers\star.glsl'   # a path with backslashes needs single quotes
+fps = 60
+covered = "pause"      # or "draw"
+battery = "pause"      # or "draw", or a number: the frame limit on battery power
+```
+
+Each key is optional, and an option of the command line wins over the file. With `shader`
+in the file, `kabe run` needs no argument.
 
 ### WGSL
 

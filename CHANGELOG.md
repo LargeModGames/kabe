@@ -22,3 +22,6 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
   full-screen window, and on Windows a maximized window too. It pauses or limits the
   frame rate on battery power (`--battery`).
 - On Windows too, a monitor that is slower than the frame limit draws at its own rate.
+- `kabe run` reads its settings (`shader`, `fps`, `covered`, `battery`) from the file
+  `kabe.toml` in the config folder of the user, or from the file that `--config` names.
+  An option of the command line wins over the file.
