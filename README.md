@@ -151,12 +151,33 @@ with parts from 0 to 1. A shader that defines one of these names
 itself gets an error, so take that line out of the shader. In GLSL, `true` and `false`
 work in the code of the shader (`if (fast)`), but not in `#if`: use `1` and `0` there.
 
-The repository has one wallpaper folder, [wallpapers/star-nest](wallpapers/star-nest):
-"Star Nest" by Pablo Roman Andrioli.
+### The wallpapers of the repository
+
+The folder [wallpapers](wallpapers) has nine wallpapers. Eight are kabe's own, in four
+series of two:
+
+| Folder | Wallpaper |
+| --- | --- |
+| `survey-upland` | Survey Sheet: Upland. A contour map of gentle land with a lake and one stream. |
+| `survey-massif` | Survey Sheet: Massif. A mountain range in hachures, with a tarn and its outflow. |
+| `window-panes` | Window Light: Six Panes. The sun patch of a window on a bare wall. |
+| `window-leaves` | Window Light: Leaf Light. The same patch with the light of a tree in it. |
+| `fields-drift` | Colour Fields: Drift. Soft folds of light that drape across one side. |
+| `fields-tide` | Colour Fields: Tide. Long level veils of light in the lower part. |
+| `event-barrel` | Event Display: Barrel. A particle detector in cross-section with one event. |
+| `event-chamber` | Event Display: Bubble Chamber. Curved tracks and spirals on faint beam lines. |
 
 ```
-kabe run wallpapers/star-nest
+kabe run wallpapers/survey-upland
 ```
+
+Each of these takes all its colours from three values of its `wallpaper.toml`:
+`background` (the ground of the picture), `foreground` and `accent` (its lines and its
+light). Change them to the colours of your theme. Each one moves slowly and repeats within the
+hour, so it shows no jump when the clock of the shader starts again.
+
+The ninth is [wallpapers/star-nest](wallpapers/star-nest): "Star Nest" by Pablo Roman
+Andrioli.
 
 ### A still picture
 
@@ -221,4 +242,5 @@ kabe is licensed under the GNU General Public License, version 3 or later
 
 A wallpaper in `wallpapers/` can have its own license. "Star Nest" by Pablo Roman
 Andrioli is under the MIT license
-([wallpapers/star-nest/LICENSE](wallpapers/star-nest/LICENSE)).
+([wallpapers/star-nest/LICENSE](wallpapers/star-nest/LICENSE)). The other wallpapers are
+kabe's own and have the license of kabe.

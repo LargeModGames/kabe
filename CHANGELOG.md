@@ -38,3 +38,6 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
 - `kabe set <wallpaper>`, `kabe pause`, `kabe resume` and `kabe status` change and show
   the run that is active. `kabe set --monitor NAME` changes one monitor. Only one run
   can be active for a user.
+- Eight own wallpapers in `wallpapers/`, in four series: Survey Sheet, Window Light,
+  Colour Fields and Event Display. Each one takes its colours from three values of its
+  `wallpaper.toml` and repeats within the hour.
