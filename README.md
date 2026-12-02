@@ -53,11 +53,12 @@ kabe stops drawing when nobody can see the wallpaper, and on battery power. The 
 picture stays on the screen. The clock of the shader does not stop, so the picture jumps
 ahead when kabe draws again.
 
-- **A covered monitor.** A monitor draws nothing while a full-screen window covers all of
-  it. The other monitors draw on. `--covered draw` turns this rule off.
-  - On Windows, kabe looks at the windows two times a second. A full-screen window that
-    lets the desktop show through, such as a terminal with a see-through background,
-    counts as a cover too.
+- **A covered monitor.** A monitor draws nothing while a window covers it. The other
+  monitors draw on. `--covered draw` turns this rule off.
+  - On Windows, a full-screen window and a maximized window are covers. kabe looks at the
+    windows two times a second, so the picture can stand still for half a second after
+    the window goes. A window that lets the desktop show through, such as a terminal with
+    a see-through background, counts as a cover too.
   - On Wayland, the compositor tells kabe for each frame if it was shown
     (`wp_presentation`). A covered monitor draws two frames a second to ask again. With a
     compositor that does not have this protocol, no monitor pauses.
