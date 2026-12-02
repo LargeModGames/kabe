@@ -16,6 +16,8 @@ pub enum Parsed {
     Version,
     /// Draw a shader as the wallpaper.
     Run(Run),
+    /// Draw one frame of a wallpaper off screen and save it as a picture.
+    Shot(Shot),
     /// End a run and remove its wallpaper windows.
     Restore,
 }
@@ -29,6 +31,19 @@ pub struct Run {
     pub seconds: Option<NonZeroU32>,
     /// The settings file to read in place of the one of the user.
     pub config: Option<PathBuf>,
+}
+
+/// The arguments of `kabe shot`.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Shot {
+    /// The shader file or the wallpaper folder.
+    pub wallpaper: PathBuf,
+    /// The PNG file to write.
+    pub picture: PathBuf,
+    /// The size of the picture in pixels.
+    pub size: [u32; 2],
+    /// The time of the frame in seconds.
+    pub time: u32,
 }
 
 /// The shader, the rules and the render scale of a run. `given` wins over `file`.
@@ -54,6 +69,7 @@ kabe: live shader wallpapers
 
 Usage: kabe run [WALLPAPER] [--fps N] [--seconds N] [--covered RULE]
                             [--battery RULE] [--scale N] [--config FILE]
+       kabe shot <WALLPAPER> <PICTURE> [--size WxH] [--time S]
        kabe restore
        kabe [OPTIONS]
 
@@ -61,6 +77,9 @@ Commands:
   run [WALLPAPER]      draw a wallpaper on each monitor: a WGSL shader (.wgsl),
                        a GLSL shader in the Shadertoy form (.glsl, .frag), or
                        a folder with wallpaper.toml
+  shot <WALLPAPER> <PICTURE>
+                       draw one frame with no window and save it as a PNG
+                       picture
   restore              end a run and make the desktop normal again
 
 Options for run:
@@ -74,6 +93,10 @@ Options for run:
                        scale it up: less work for the graphics card (default
                        100)
       --config FILE    read the settings from FILE
+
+Options for shot:
+      --size WxH       the size of the picture in pixels (default 480x270)
+      --time S         the time of the frame in whole seconds (default 10)
 
 Settings:
   The file kabe.toml in %APPDATA%\\kabe (Windows) or ~/.config/kabe (Linux)
@@ -92,6 +115,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Parsed, String> {
         None | Some("-h" | "--help") => Ok(Parsed::Help),
         Some("-V" | "--version") => Ok(Parsed::Version),
         Some("run") => parse_run(args),
+        Some("shot") => parse_shot(args),
         Some("restore") => match args.next() {
             None => Ok(Parsed::Restore),
             Some(other) => Err(format!("unknown argument {other}")),
@@ -144,6 +168,43 @@ fn parse_run(mut args: impl Iterator<Item = String>) -> Result<Parsed, String> {
         }
     }
     Ok(Parsed::Run(run))
+}
+
+fn parse_shot(mut args: impl Iterator<Item = String>) -> Result<Parsed, String> {
+    let mut paths = Vec::new();
+    let mut size = [480, 270];
+    let mut time = 10;
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--size" => {
+                let value = args.next().unwrap_or_default();
+                let sides = value.split_once('x').and_then(|(width, height)| {
+                    Some([width.parse::<NonZeroU32>().ok()?, height.parse().ok()?])
+                });
+                size = sides
+                    .ok_or("--size needs a width and a height above zero, as in 480x270")?
+                    .map(NonZeroU32::get);
+            }
+            "--time" => {
+                let value = args.next().and_then(|value| value.parse().ok());
+                time = value.ok_or("--time needs a whole number of seconds")?;
+            }
+            _ if arg.starts_with('-') || paths.len() == 2 => {
+                return Err(format!("unknown argument {arg}"));
+            }
+            _ => paths.push(PathBuf::from(arg)),
+        }
+    }
+    let mut paths = paths.into_iter();
+    match (paths.next(), paths.next()) {
+        (Some(wallpaper), Some(picture)) => Ok(Parsed::Shot(Shot {
+            wallpaper,
+            picture,
+            size,
+            time,
+        })),
+        _ => Err("shot needs a wallpaper and the name of the picture".to_string()),
+    }
 }
 
 fn positive(args: &mut impl Iterator<Item = String>, name: &str) -> Result<NonZeroU32, String> {
@@ -201,7 +262,10 @@ mod tests {
             "-V",
             "--version",
             "run",
+            "shot",
             "restore",
+            "--size",
+            "--time",
             "--fps",
             "--seconds",
             "--covered",
@@ -373,6 +437,60 @@ mod tests {
             assert_eq!(
                 parse_strs(args),
                 Err("--scale needs a whole number from 1 to 100".to_string())
+            );
+        }
+    }
+
+    #[test]
+    fn shot_reads_its_paths_and_options() {
+        let shot = |size, time| {
+            Ok(Parsed::Shot(Shot {
+                wallpaper: PathBuf::from("walls/star"),
+                picture: PathBuf::from("star.png"),
+                size,
+                time,
+            }))
+        };
+        assert_eq!(
+            parse_strs(&["shot", "walls/star", "star.png"]),
+            shot([480, 270], 10)
+        );
+        assert_eq!(
+            parse_strs(&[
+                "shot",
+                "--size",
+                "1920x1080",
+                "walls/star",
+                "--time",
+                "0",
+                "star.png"
+            ]),
+            shot([1920, 1080], 0)
+        );
+    }
+
+    #[test]
+    fn shot_rejects_a_wrong_call() {
+        let needs = "shot needs a wallpaper and the name of the picture".to_string();
+        assert_eq!(parse_strs(&["shot"]), Err(needs.clone()));
+        assert_eq!(parse_strs(&["shot", "a.wgsl"]), Err(needs));
+        assert_eq!(
+            parse_strs(&["shot", "a.wgsl", "a.png", "b.png"]),
+            Err("unknown argument b.png".to_string())
+        );
+        for size in ["480", "0x270", "480x", "480x270x3", "ax270"] {
+            assert_eq!(
+                parse_strs(&["shot", "a.wgsl", "a.png", "--size", size]),
+                Err("--size needs a width and a height above zero, as in 480x270".to_string())
+            );
+        }
+        for args in [
+            &["shot", "a.wgsl", "a.png", "--time", "1.5"][..],
+            &["shot", "a.wgsl", "a.png", "--time"],
+        ] {
+            assert_eq!(
+                parse_strs(args),
+                Err("--time needs a whole number of seconds".to_string())
             );
         }
     }
