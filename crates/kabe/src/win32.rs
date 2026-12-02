@@ -3,7 +3,7 @@
 #![allow(unsafe_code)]
 
 use std::ffi::c_void;
-use std::num::NonZeroIsize;
+use std::num::{NonZeroIsize, NonZeroU32};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -13,7 +13,10 @@ use kabe::shader::{Source, Uniforms, wrapped_time};
 use kabe::surface::Target;
 use wgpu::rwh::{RawDisplayHandle, RawWindowHandle, Win32WindowHandle, WindowsDisplayHandle};
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR, ScreenToClient};
+use windows::Win32::Graphics::Gdi::{
+    DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplayMonitors, EnumDisplaySettingsW, GetMonitorInfoW,
+    HDC, HMONITOR, MONITORINFOEXW, ScreenToClient,
+};
 use windows::Win32::System::Console::SetConsoleCtrlHandler;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -56,6 +59,27 @@ struct Window {
     size: [u32; 2],
     /// The rectangle of the monitor in screen coordinates.
     area: RECT,
+    /// The name of the display of the monitor.
+    display: [u16; 32],
+}
+
+impl Window {
+    /// The highest frame limit that makes sense: the monitor shows no more frames.
+    fn cap(&self) -> NonZeroU32 {
+        let mut mode = DEVMODEW {
+            dmSize: size_of::<DEVMODEW>() as u16,
+            ..Default::default()
+        };
+        let name = PCWSTR(self.display.as_ptr());
+        let known = unsafe { EnumDisplaySettingsW(name, ENUM_CURRENT_SETTINGS, &mut mode) };
+        // A rate of 0 or 1 stands for the default rate of the hardware. Windows gives 59 for
+        // a monitor of 59.94 Hz, so the cap is one above the rate.
+        if known.as_bool() && mode.dmDisplayFrequency > 1 {
+            NonZeroU32::MIN.saturating_add(mode.dmDisplayFrequency)
+        } else {
+            NonZeroU32::MAX
+        }
+    }
 }
 
 impl Drop for Window {
@@ -66,11 +90,15 @@ impl Drop for Window {
     }
 }
 
-/// One monitor: its window and the target on that window.
+/// One monitor: its window, the target on that window and its frame limit.
 struct Output {
     // The target is declared before the window, so its surface drops first.
     target: Target,
     window: Window,
+    pacer: Pacer,
+    /// No frame starts before this time.
+    deadline: Instant,
+    last: Instant,
     frames: u32,
     paused: Paused,
 }
@@ -106,24 +134,46 @@ impl Output {
             source,
         )
         .map_err(|e| e.to_string())?;
+        let now = Instant::now();
         Ok(Output {
             target,
+            pacer: Pacer::new(window.cap()),
             window,
+            deadline: now,
+            last: now,
             frames: 0,
             paused: Paused::default(),
         })
     }
 
-    fn draw(&mut self, cursor: POINT, mut uniforms: Uniforms) -> Result<(), String> {
+    /// Takes the frame limit of the pause rules, or a pause for `None`.
+    fn apply(&mut self, limit: Option<NonZeroU32>, now: Instant) {
+        self.paused.set(limit.is_none(), now);
+        if let Some(limit) = limit.map(|limit| limit.min(self.window.cap()))
+            && self.pacer.fps() != limit
+        {
+            self.pacer = Pacer::new(limit);
+        }
+    }
+
+    /// Draws the frame of `now` in a run that began at `start`.
+    fn draw(&mut self, cursor: POINT, start: Instant, now: Instant) -> Result<(), String> {
         let mut mouse = cursor;
         unsafe {
             let _ = ScreenToClient(self.window.hwnd, &mut mouse);
         }
-        uniforms.resolution = self.window.size.map(|side| side as f32);
-        uniforms.mouse = [mouse.x as f32, mouse.y as f32];
+        let uniforms = Uniforms {
+            resolution: self.window.size.map(|side| side as f32),
+            mouse: [mouse.x as f32, mouse.y as f32],
+            time: wrapped_time(now - start),
+            delta: (now - self.last).as_secs_f32(),
+            frame: self.frames,
+        };
         if self.target.draw(&uniforms).map_err(|e| e.to_string())? {
-            self.frames += 1;
+            self.frames = self.frames.wrapping_add(1);
         }
+        self.deadline = self.pacer.next_deadline(now);
+        self.last = now;
         Ok(())
     }
 }
@@ -179,8 +229,8 @@ pub fn run(source: Source<'_>, rules: Rules, end: Option<Instant>) -> Result<(),
     }
     let mut outputs = monitors()
         .into_iter()
-        .map(|monitor| {
-            let window = create_window(progman, icons, module, monitor)?;
+        .map(|(monitor, display)| {
+            let window = create_window(progman, icons, module, monitor, display)?;
             Output::new(&instance, &adapter, &device, &queue, module, window, source)
         })
         .collect::<Result<Vec<_>, String>>()?;
@@ -190,9 +240,9 @@ pub fn run(source: Source<'_>, rules: Rules, end: Option<Instant>) -> Result<(),
         .ok()
         .and_then(|frame| frame.parse::<u32>().ok());
     let start = Instant::now();
-    let mut last = start;
-    let mut frame = 0u32;
-    let mut pacer = Pacer::new(rules.fps);
+    for output in &mut outputs {
+        output.apply(Some(rules.fps), start);
+    }
     // The first check comes after the first frames, so each monitor has a picture.
     let mut next_poll = start + POLL;
     loop {
@@ -206,46 +256,33 @@ pub fn run(source: Source<'_>, rules: Rules, end: Option<Instant>) -> Result<(),
             let on_battery = on_battery();
             let areas: Vec<RECT> = outputs.iter().map(|output| output.window.area).collect();
             for (output, covered) in outputs.iter_mut().zip(covered(progman, &areas)) {
-                let limit = rules.limit(covered, on_battery);
-                output.paused.set(limit.is_none(), now);
-                if let Some(limit) = limit
-                    && pacer.fps() != limit
-                {
-                    pacer = Pacer::new(limit);
-                }
+                output.apply(rules.limit(covered, on_battery), now);
             }
         }
-        if outputs.iter().all(|output| output.paused.is_paused()) {
-            wait_for_message(end.map_or(next_poll, |end| end.min(next_poll)));
-            continue;
-        }
         #[cfg(debug_assertions)]
-        if panic_frame == Some(frame) {
+        if let Some(frame) = panic_frame
+            && outputs.iter().any(|output| output.frames == frame)
+        {
             panic!("test panic at frame {frame}");
         }
         let mut cursor = POINT::default();
         unsafe {
             let _ = GetCursorPos(&mut cursor);
         }
-        let uniforms = Uniforms {
-            resolution: [0.0; 2],
-            mouse: [0.0; 2],
-            time: wrapped_time(now - start),
-            delta: (now - last).as_secs_f32(),
-            frame,
-        };
-        for output in &mut outputs {
-            if !output.paused.is_paused() {
-                output.draw(cursor, uniforms)?;
+        let mut wake = end.map_or(next_poll, |end| end.min(next_poll));
+        let mut drawing = false;
+        for output in outputs.iter_mut().filter(|o| !o.paused.is_paused()) {
+            if now >= output.deadline {
+                output.draw(cursor, start, now)?;
             }
+            wake = wake.min(output.deadline);
+            drawing = true;
         }
-        frame = frame.wrapping_add(1);
-        last = now;
-        std::thread::sleep(
-            pacer
-                .next_deadline(now)
-                .saturating_duration_since(Instant::now()),
-        );
+        if drawing {
+            std::thread::sleep(wake.saturating_duration_since(Instant::now()));
+        } else {
+            wait_for_message(wake);
+        }
     }
 
     let now = Instant::now();
@@ -286,13 +323,23 @@ fn find_progman() -> Result<HWND, String> {
         .map_err(|_| "cannot find the desktop window Progman".to_string())
 }
 
-/// The rectangle of each monitor in screen coordinates.
-fn monitors() -> Vec<RECT> {
-    unsafe extern "system" fn add(_: HMONITOR, _: HDC, rect: *mut RECT, list: LPARAM) -> BOOL {
-        unsafe { (*(list.0 as *mut Vec<RECT>)).push(*rect) };
+/// The rectangle of each monitor in screen coordinates, and the name of its display.
+fn monitors() -> Vec<(RECT, [u16; 32])> {
+    unsafe extern "system" fn add(
+        monitor: HMONITOR,
+        _: HDC,
+        rect: *mut RECT,
+        list: LPARAM,
+    ) -> BOOL {
+        let mut info = MONITORINFOEXW::default();
+        info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+        unsafe {
+            let _ = GetMonitorInfoW(monitor, (&raw mut info).cast());
+            (*(list.0 as *mut Vec<(RECT, [u16; 32])>)).push((*rect, info.szDevice));
+        }
         true.into()
     }
-    let mut list: Vec<RECT> = Vec::new();
+    let mut list: Vec<(RECT, [u16; 32])> = Vec::new();
     unsafe {
         let _ = EnumDisplayMonitors(None, None, Some(add), LPARAM(&raw mut list as isize));
     }
@@ -305,6 +352,7 @@ fn create_window(
     icons: HWND,
     module: HINSTANCE,
     monitor: RECT,
+    display: [u16; 32],
 ) -> Result<Window, String> {
     let mut origin = POINT {
         x: monitor.left,
@@ -335,6 +383,7 @@ fn create_window(
         hwnd,
         size: [width as u32, height as u32],
         area: monitor,
+        display,
     };
     unsafe {
         SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA).and_then(|()| {
