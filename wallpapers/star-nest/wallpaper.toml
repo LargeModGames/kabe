@@ -1,0 +1,9 @@
+name = "Star Nest"
+author = "Pablo Roman Andrioli"
+license = "MIT"
+source = "https://www.shadertoy.com/view/XlfGRj"
+shader = "star-nest.glsl"
+
+[define]
+# How far the view turns when the pointer crosses the screen. The original has 2.0.
+mousespeed = 0.25
