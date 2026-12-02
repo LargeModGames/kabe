@@ -554,6 +554,23 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     }
 
     #[test]
+    fn a_shader_mixes_two_colours_of_its_wallpaper() {
+        let wgsl = "fn main_image(p: vec2<f32>) -> vec4<f32> { return vec4<f32>(mix(background, accent, 0.5), 1.0); }";
+        let glsl = "void mainImage(out vec4 c, in vec2 p) { c = vec4(mix(background, accent, 0.5), 1.0); }";
+        for (mut source, kind) in [
+            (Source::wgsl(wgsl), "vec3<f32>"),
+            (Source::glsl(glsl), "vec3"),
+        ] {
+            let defines = [
+                ("accent".to_string(), format!("{kind}(1.0, 0.5, 0.0)")),
+                ("background".to_string(), format!("{kind}(0.0, 0.0, 0.2)")),
+            ];
+            source.defines = &defines;
+            validate(source).expect("the colours should fit");
+        }
+    }
+
+    #[test]
     fn a_glsl_value_does_not_reach_the_kabe_text_after_the_shader() {
         let defines = [
             ("x".to_string(), "0.5".to_string()),

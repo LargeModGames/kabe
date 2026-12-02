@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use crate::settings::plain_path;
+use crate::shader::Language;
 
 /// The name of the manifest in the folder of a wallpaper.
 pub const FILE: &str = "wallpaper.toml";
@@ -31,7 +32,7 @@ pub struct Manifest {
 
 /// A value of the `[define]` table.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
-#[serde(untagged, expecting = "a number, true or false")]
+#[serde(try_from = "Raw")]
 pub enum Value {
     /// `true` or `false`.
     Bool(bool),
@@ -39,17 +40,66 @@ pub enum Value {
     Int(i64),
     /// A number with a fraction.
     Float(f64),
+    /// A colour: its red, green and blue, written as `"#rrggbb"`.
+    Colour([u8; 3]),
+}
+
+/// A value as TOML has it.
+#[derive(Deserialize)]
+#[serde(
+    untagged,
+    expecting = "a number, true, false or a colour such as \"#7aa2f7\""
+)]
+enum Raw {
+    Bool(bool),
+    Int(i64),
+    /// A whole number above the largest `i64`, which would else be read as a float.
+    Big(u64),
+    Float(f64),
+    Text(String),
+}
+
+impl TryFrom<Raw> for Value {
+    type Error = String;
+
+    fn try_from(raw: Raw) -> Result<Self, String> {
+        Ok(match raw {
+            Raw::Bool(value) => Self::Bool(value),
+            Raw::Int(value) => Self::Int(value),
+            Raw::Big(value) => return Err(format!("{value} is too large for a shader")),
+            Raw::Float(value) => Self::Float(value),
+            Raw::Text(text) => {
+                let digits = text.strip_prefix('#').filter(|digits| {
+                    digits.len() == 6 && digits.bytes().all(|digit| digit.is_ascii_hexdigit())
+                });
+                let colour = digits.and_then(|digits| u32::from_str_radix(digits, 16).ok());
+                let [_, red, green, blue] = colour
+                    .ok_or_else(|| format!("`{text}` is not a colour such as \"#7aa2f7\""))?
+                    .to_be_bytes();
+                Self::Colour([red, green, blue])
+            }
+        })
+    }
 }
 
 impl Manifest {
-    /// The name of each `[define]` value and its text in a shader.
+    /// The name of each `[define]` value and its text in a shader of `language`.
     #[must_use]
-    pub fn values(&self) -> Vec<(String, String)> {
+    pub fn values(&self, language: Language) -> Vec<(String, String)> {
         let text = |value: &Value| match value {
             Value::Bool(value) => value.to_string(),
             Value::Int(value) => value.to_string(),
             // The debug form keeps the point of a float: 1.0, not 1.
             Value::Float(value) => format!("{value:?}"),
+            Value::Colour(colour) => {
+                let [red, green, blue] = colour.map(|byte| f32::from(byte) / 255.0);
+                // WGSL needs the type: a plain vec3 of three numbers has no fixed one.
+                let kind = match language {
+                    Language::Wgsl => "vec3<f32>",
+                    Language::Glsl => "vec3",
+                };
+                format!("{kind}({red:?}, {green:?}, {blue:?})")
+            }
         };
         let pairs = self.define.iter();
         pairs
@@ -74,7 +124,7 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
         }
         // A shader has numbers of 32 bits.
         let fits = match *value {
-            Value::Bool(_) => true,
+            Value::Bool(_) | Value::Colour(_) => true,
             Value::Int(value) => i32::try_from(value).is_ok(),
             Value::Float(value) => (value as f32).is_finite(),
         };
@@ -154,7 +204,7 @@ zoom = 1.0
 
     #[test]
     fn each_value_has_its_text_for_a_shader() {
-        let values = parse(STAR).unwrap().values();
+        let values = parse(STAR).unwrap().values(Language::Glsl);
         let pairs: Vec<_> = values
             .iter()
             .map(|(n, v)| (n.as_str(), v.as_str()))
@@ -171,17 +221,30 @@ zoom = 1.0
     }
 
     #[test]
+    fn a_colour_is_a_vector_of_the_shader_language() {
+        let manifest = parse("shader = \"a.wgsl\"\n[define]\naccent = \"#FF8000\"\n").unwrap();
+        assert_eq!(manifest.define["accent"], Value::Colour([255, 128, 0]));
+        let text = |language| manifest.values(language)[0].1.clone();
+        assert_eq!(text(Language::Wgsl), "vec3<f32>(1.0, 0.5019608, 0.0)");
+        assert_eq!(text(Language::Glsl), "vec3(1.0, 0.5019608, 0.0)");
+    }
+
+    #[test]
     fn a_value_needs_a_shader_name_and_a_number_or_a_truth_value() {
         for (define, part) in [
             ("\"two words\" = 1", "not a name"),
             ("\"1st\" = 1", "not a name"),
             ("\"a;b\" = 1", "not a name"),
-            ("a = \"text\"", "a number, true or false"),
-            ("a = [1, 2]", "a number, true or false"),
+            ("a = \"text\"", "`text` is not a colour"),
+            ("a = \"#12345\"", "is not a colour"),
+            ("a = \"#12345g\"", "is not a colour"),
+            ("a = \"#+12345\"", "is not a colour"),
+            ("a = [1, 2]", "a number, true, false or a colour"),
             ("a = inf", "too large"),
             ("a = nan", "too large"),
             ("a = 1e39", "too large"),
             ("a = 5000000000", "too large"),
+            ("a = 9223372036854775808", "too large"),
         ] {
             let error = parse(&format!("shader = \"a.glsl\"\n[define]\n{define}\n")).unwrap_err();
             assert!(error.contains(part), "{define}: {error}");

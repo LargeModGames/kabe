@@ -106,7 +106,7 @@ impl Wallpaper {
         })?;
         let text =
             std::fs::read_to_string(&shader).map_err(|e| format!("cannot read {name}: {e}"))?;
-        let defines = manifest.map(|m| m.values()).unwrap_or_default();
+        let defines = manifest.map(|m| m.values(language)).unwrap_or_default();
         let wallpaper = Self {
             shader,
             language,
