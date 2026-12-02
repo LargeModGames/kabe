@@ -12,24 +12,29 @@ pub fn on_battery(supplies: &Path) -> bool {
     let Ok(entries) = fs::read_dir(supplies) else {
         return false;
     };
-    let mut discharging = false;
+    let read = |supply: &Path, name| {
+        let value = fs::read_to_string(supply.join(name)).unwrap_or_default();
+        value.trim().to_string()
+    };
+    let mut batteries = Vec::new();
     for supply in entries.flatten().map(|entry| entry.path()) {
-        let read = |name| fs::read_to_string(supply.join(name)).unwrap_or_default();
         // The battery of a mouse or a keyboard says nothing about the machine.
-        if read("scope").trim() == "Device" {
+        if read(&supply, "scope") == "Device" {
             continue;
         }
-        if read("type").trim() == "Battery" {
-            discharging |= read("present").trim() != "0" && read("status").trim() == "Discharging";
-        } else if read("online")
-            .trim()
+        if read(&supply, "type") == "Battery" {
+            batteries.push(supply);
+        } else if read(&supply, "online")
             .parse()
             .is_ok_and(|online: u32| online > 0)
         {
             return false;
         }
     }
-    discharging
+    // The state of a battery can take 0.1 s to read, so it is read only with no charger.
+    batteries
+        .iter()
+        .any(|battery| read(battery, "present") != "0" && read(battery, "status") == "Discharging")
 }
 
 #[cfg(test)]
