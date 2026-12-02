@@ -2,16 +2,21 @@
 
 #![allow(unsafe_code)]
 
+use std::io::{Read, Write};
 use std::num::{NonZeroIsize, NonZeroU32};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use kabe::command::{self, Command, ERROR};
 use kabe::pacing::Pacer;
 use kabe::pause::{Paused, Rules};
 use kabe::shader::{Uniforms, wrapped_time};
 use kabe::surface::{FULL_SCALE, Target, scaled};
 use wgpu::rwh::{RawDisplayHandle, RawWindowHandle, Win32WindowHandle, WindowsDisplayHandle};
-use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{
+    COLORREF, ERROR_PIPE_CONNECTED, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
+};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
 };
@@ -20,9 +25,17 @@ use windows::Win32::Graphics::Gdi::{
     HDC, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MONITORINFOEXW, MonitorFromWindow,
     ScreenToClient,
 };
+use windows::Win32::Storage::FileSystem::{
+    FILE_FLAG_FIRST_PIPE_INSTANCE, FlushFileBuffers, PIPE_ACCESS_DUPLEX, ReadFile, WriteFile,
+};
 use windows::Win32::System::Console::SetConsoleCtrlHandler;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Pipes::{
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
+    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT, PeekNamedPipe, WaitNamedPipeW,
+};
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+use windows::Win32::UI::WindowsAndMessaging::WM_APP;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumWindows, FindWindowExW,
     FindWindowW, GWL_EXSTYLE, GetCursorPos, GetWindowLongPtrW, IsIconic, IsWindowVisible,
@@ -122,8 +135,12 @@ struct Output {
     last: Instant,
     frames: u32,
     paused: Paused,
+    /// The name of the monitor, as in `DISPLAY1`.
+    name: String,
     /// The frame limit of this monitor.
     fps: NonZeroU32,
+    /// The monitor needs one frame also while it is paused: its wallpaper is new.
+    stale: bool,
 }
 
 impl Output {
@@ -168,6 +185,8 @@ impl Output {
             frames: 0,
             paused: Paused::default(),
             fps: show.fps(&name),
+            name,
+            stale: false,
         })
     }
 
@@ -201,6 +220,7 @@ impl Output {
         };
         if self.target.draw(&uniforms).map_err(|e| e.to_string())? {
             self.frames = self.frames.wrapping_add(1);
+            self.stale = false;
         }
         self.deadline = self.pacer.next_deadline(now);
         self.last = now;
@@ -216,6 +236,7 @@ pub fn run(
     end: Option<Instant>,
 ) -> Result<(), String> {
     let progman = find_progman()?;
+    let pipe = open_pipe()?;
     unsafe {
         SendMessageTimeoutW(
             progman,
@@ -266,6 +287,9 @@ pub fn run(
             Output::new(&instance, &adapter, &device, &queue, module, window, &show)
         })
         .collect::<Result<Vec<_>, String>>()?;
+    let mut show = show;
+    let requests = serve(pipe, outputs.first().map(|output| output.window.hwnd));
+    let mut user_pause = false;
 
     #[cfg(debug_assertions)]
     let panic_frame = std::env::var("KABE_TEST_PANIC_FRAME")
@@ -280,6 +304,11 @@ pub fn run(
     loop {
         pump_messages();
         let now = Instant::now();
+        while let Ok((command, answer)) = requests.try_recv() {
+            let _ = answer.send(obey(command, &mut outputs, &mut show, &mut user_pause));
+            // The pause rules count from this moment.
+            next_poll = now;
+        }
         if STOP.load(Ordering::Relaxed) || end.is_some_and(|end| now >= end) {
             break;
         }
@@ -292,7 +321,8 @@ pub fn run(
                     fps: output.fps,
                     ..rules
                 };
-                output.apply(rules.limit(covered, on_battery), now);
+                let limit = rules.limit(covered, on_battery);
+                output.apply(limit.filter(|_| !user_pause), now);
             }
         }
         #[cfg(debug_assertions)]
@@ -307,12 +337,18 @@ pub fn run(
         }
         let mut wake = end.map_or(next_poll, |end| end.min(next_poll));
         let mut drawing = false;
-        for output in outputs.iter_mut().filter(|o| !o.paused.is_paused()) {
-            if now >= output.deadline {
+        for output in &mut outputs {
+            let paused = output.paused.is_paused();
+            if paused && !output.stale {
+                continue;
+            }
+            if output.stale || now >= output.deadline {
                 output.draw(cursor, start, now)?;
             }
-            wake = wake.min(output.deadline);
-            drawing = true;
+            if !paused {
+                wake = wake.min(output.deadline);
+                drawing = true;
+            }
         }
         if drawing {
             std::thread::sleep(wake.saturating_duration_since(Instant::now()));
@@ -337,6 +373,193 @@ pub fn run(
     Ok(())
 }
 
+/// Does a command of a second kabe and gives the answer.
+fn obey(
+    command: Command,
+    outputs: &mut [Output],
+    show: &mut Show,
+    user_pause: &mut bool,
+) -> String {
+    match command {
+        Command::Set { wallpaper, monitor } => {
+            let targets = outputs.iter_mut().map(|output| {
+                let Output {
+                    name,
+                    target,
+                    stale,
+                    ..
+                } = output;
+                (name.as_str(), Some(target), stale)
+            });
+            if let Err(error) = show.change(wallpaper, monitor.as_deref(), targets) {
+                return format!("{ERROR}{error}\n");
+            }
+        }
+        Command::Pause => *user_pause = true,
+        Command::Resume => *user_pause = false,
+        Command::Status => {
+            let line = |output: &Output| {
+                show.status(&output.name, *user_pause || output.paused.is_paused())
+            };
+            return status(outputs.iter().map(line).collect());
+        }
+        Command::Stop => STOP.store(true, Ordering::Relaxed),
+    }
+    "ok\n".to_string()
+}
+
+/// The answer of `kabe status`, which is never empty.
+fn status(lines: String) -> String {
+    if lines.is_empty() {
+        "the run has no monitor\n".to_string()
+    } else {
+        lines
+    }
+}
+
+/// A command of a second kabe and the place for its answer.
+type Request = (Command, mpsc::Sender<String>);
+
+/// The pipe of this user for the commands of a second kabe.
+fn pipe_name() -> String {
+    let user = std::env::var("USERNAME").unwrap_or_default();
+    format!(r"\\.\pipe\kabe-{user}")
+}
+
+/// Makes the command pipe. Only the first run of a user gets it.
+fn open_pipe() -> Result<HANDLE, String> {
+    let name: Vec<u16> = pipe_name().encode_utf16().chain([0]).collect();
+    let pipe = unsafe {
+        CreateNamedPipeW(
+            PCWSTR(name.as_ptr()),
+            PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+            1,
+            4096,
+            4096,
+            0,
+            None,
+        )
+    };
+    if pipe.is_invalid() {
+        return Err("a run is active already: `kabe restore` ends it".to_string());
+    }
+    Ok(pipe)
+}
+
+/// Starts the thread that takes the commands from `pipe` and wakes the frame loop at `wake`.
+fn serve(pipe: HANDLE, wake: Option<HWND>) -> mpsc::Receiver<Request> {
+    let (requests, receiver) = mpsc::channel::<Request>();
+    let (pipe, wake) = (pipe.0 as isize, wake.map(|hwnd| hwnd.0 as isize));
+    std::thread::spawn(move || {
+        let pipe = HANDLE(pipe as _);
+        loop {
+            // A client that came before this call is an error with its own code. A client
+            // that came and left needs a disconnect before the next one can come.
+            let connected = unsafe { ConnectNamedPipe(pipe, None) };
+            if connected.is_err_and(|e| e.code() != ERROR_PIPE_CONNECTED.to_hresult()) {
+                if unsafe { DisconnectNamedPipe(pipe) }.is_err() {
+                    return;
+                }
+                continue;
+            }
+            let answer = read_line(pipe).map(|line| {
+                let Some(command) = Command::parse(&line) else {
+                    return format!("{ERROR}unknown command\n");
+                };
+                let (sender, answer) = mpsc::channel();
+                let sent = requests.send((command, sender)).is_ok();
+                if let Some(wake) = wake.filter(|_| sent) {
+                    unsafe {
+                        let _ = PostMessageW(Some(HWND(wake as _)), WM_APP, WPARAM(0), LPARAM(0));
+                    }
+                }
+                // The frame loop answers, or it ends and drops the sender.
+                let ended = |_| format!("{ERROR}the run ended before the command\n");
+                answer.recv().unwrap_or_else(ended)
+            });
+            let mut written = 0;
+            unsafe {
+                // No answer for a client that sent no line: it may never read one.
+                if let Some(answer) = answer {
+                    let _ = WriteFile(pipe, Some(answer.as_bytes()), Some(&mut written), None);
+                    let _ = FlushFileBuffers(pipe);
+                }
+                let _ = DisconnectNamedPipe(pipe);
+            }
+        }
+    });
+    receiver
+}
+
+/// Reads the one line of a client. A client that sends none in 2 s gets no more time.
+fn read_line(pipe: HANDLE) -> Option<String> {
+    let patience = Instant::now() + Duration::from_secs(2);
+    let mut line = Vec::new();
+    let mut part = [0u8; 512];
+    while !line.contains(&b'\n') && line.len() < 4096 {
+        let mut waiting = 0;
+        unsafe { PeekNamedPipe(pipe, None, 0, None, Some(&mut waiting), None) }.ok()?;
+        if waiting == 0 {
+            if Instant::now() > patience {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            continue;
+        }
+        let mut count = 0;
+        unsafe { ReadFile(pipe, Some(&mut part), Some(&mut count), None) }.ok()?;
+        line.extend_from_slice(&part[..count as usize]);
+    }
+    String::from_utf8(line).ok()
+}
+
+/// Sends a command to the run through its pipe and gives the answer.
+pub fn send(command: &Command) -> Result<String, String> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let line = command.line().ok_or(command::UNSENDABLE)?;
+    let open = || {
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            // SECURITY_IDENTIFICATION: the server of the pipe cannot act as this user.
+            .security_qos_flags(0x0001_0000)
+            .open(pipe_name())
+    };
+    // The pipe takes one client at a time. Error 231 says that it is busy, and a wallpaper
+    // with a large shader can keep it busy for some seconds.
+    let busy = |pipe: &std::io::Result<std::fs::File>| {
+        pipe.as_ref().is_err_and(|e| e.raw_os_error() == Some(231))
+    };
+    let mut pipe = open();
+    for _ in 0..200 {
+        if !busy(&pipe) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        pipe = open();
+    }
+    let mut pipe = pipe.map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => "no run is active".to_string(),
+        _ if e.raw_os_error() == Some(231) => "the run is busy with another command".to_string(),
+        _ => format!("cannot reach the run: {e}"),
+    })?;
+    let lost = |e: std::io::Error| format!("lost the run: {e}");
+    pipe.write_all(line.as_bytes()).map_err(lost)?;
+    let mut answer = Vec::new();
+    let mut part = [0u8; 512];
+    loop {
+        match pipe.read(&mut part) {
+            Ok(0) => break,
+            Ok(count) => answer.extend_from_slice(&part[..count]),
+            // The run closes its end after the answer, and that reads as an error.
+            Err(_) if !answer.is_empty() => break,
+            Err(e) => return Err(lost(e)),
+        }
+    }
+    String::from_utf8(answer).map_err(|e| e.to_string())
+}
+
 /// Ends each run by asking its wallpaper windows to close.
 pub fn restore() -> Result<(), String> {
     let progman = find_progman()?;
@@ -351,6 +574,15 @@ pub fn restore() -> Result<(), String> {
         }
     }
     println!("wallpaper windows asked to close: {}", windows.len());
+    // A run keeps its pipe until its last moment, and a new run needs the name. So this
+    // waits, for 3 s at most, until no pipe is left.
+    let name: Vec<u16> = pipe_name().encode_utf16().chain([0]).collect();
+    for _ in 0..60 {
+        if windows.is_empty() || !unsafe { WaitNamedPipeW(PCWSTR(name.as_ptr()), 1) }.as_bool() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
     Ok(())
 }
 

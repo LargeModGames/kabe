@@ -3,13 +3,14 @@
 #![allow(unsafe_code)]
 
 use std::ffi::c_void;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::num::NonZeroU32;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 use std::time::{Duration, Instant};
 
+use kabe::command::{self, Command, ERROR};
 use kabe::pacing::Pacer;
 use kabe::pause::{OnBattery, Paused, Rules};
 use kabe::power;
@@ -47,9 +48,6 @@ use smithay_client_toolkit::{delegate_dispatch2, delegate_registry, registry_han
 use wgpu::rwh::{RawDisplayHandle, RawWindowHandle, WaylandDisplayHandle, WaylandWindowHandle};
 
 use crate::wallpaper::Show;
-
-/// The byte that `kabe restore` sends to the socket of a run.
-const STOP: u8 = b'q';
 
 /// An output is covered after this many frames in a row that the compositor did not show.
 const COVERED_AFTER: u32 = 3;
@@ -135,6 +133,8 @@ struct App {
     show: Show,
     rules: Rules,
     on_battery: bool,
+    /// A `pause` command stops each output until a `resume` command.
+    user_pause: bool,
     start: Instant,
     outputs: Vec<Output>,
     /// Set by `kabe restore`.
@@ -174,7 +174,43 @@ impl App {
 
     /// The battery rule stops each output that has a frame of its present size.
     fn holds(&self) -> bool {
-        self.rules.limit(false, self.on_battery).is_none()
+        self.user_pause || self.rules.limit(false, self.on_battery).is_none()
+    }
+
+    /// Does a command of a second kabe and gives the answer.
+    fn command(&mut self, command: Command) -> String {
+        match command {
+            Command::Set { wallpaper, monitor } => {
+                let outputs = self.outputs.iter_mut().map(|output| {
+                    let Output {
+                        name,
+                        target,
+                        stale,
+                        ..
+                    } = output;
+                    (name.as_str(), target.as_mut(), stale)
+                });
+                if let Err(error) = self.show.change(wallpaper, monitor.as_deref(), outputs) {
+                    return format!("{ERROR}{error}\n");
+                }
+            }
+            Command::Pause => self.user_pause = true,
+            Command::Resume => self.user_pause = false,
+            Command::Status => {
+                let line = |output: &Output| {
+                    let paused = self.user_pause || output.paused.is_paused();
+                    self.show.status(&output.name, paused)
+                };
+                let lines: String = self.outputs.iter().map(line).collect();
+                return if lines.is_empty() {
+                    "the run has no monitor\n".to_string()
+                } else {
+                    lines
+                };
+            }
+            Command::Stop => self.stop = true,
+        }
+        "ok\n".to_string()
     }
 
     /// Draws each output whose compositor is ready and whose deadline has passed.
@@ -184,8 +220,10 @@ impl App {
                 fps: output.fps,
                 ..self.rules
             };
-            let uncovered = rules.limit(false, self.on_battery);
-            let limit = rules.limit(output.misses >= COVERED_AFTER, self.on_battery);
+            let running = |limit: &NonZeroU32| !self.user_pause && limit.get() > 0;
+            let uncovered = rules.limit(false, self.on_battery).filter(running);
+            let covered = output.misses >= COVERED_AFTER;
+            let limit = rules.limit(covered, self.on_battery).filter(running);
             output.paused.set(limit.is_none(), now);
             if (uncovered.is_none() && !output.stale) || !output.ready || now < output.deadline {
                 continue;
@@ -586,6 +624,7 @@ pub fn run(
         show,
         rules,
         on_battery: false,
+        user_pause: false,
         start: Instant::now(),
         outputs: Vec::new(),
         stop: false,
@@ -602,9 +641,16 @@ pub fn run(
             |_, listener, app| {
                 if let Ok((mut stream, _)) = listener.accept() {
                     let _ = stream.set_read_timeout(Some(Duration::from_millis(100)));
-                    let mut command = [0];
-                    if stream.read_exact(&mut command).is_ok() && command[0] == STOP {
-                        app.stop = true;
+                    let mut line = String::new();
+                    // A command is one short line. A run that only asks "is a run active"
+                    // sends nothing.
+                    let read = BufReader::new(&stream).take(4096).read_line(&mut line);
+                    if read.is_ok() && !line.is_empty() {
+                        let answer = match Command::parse(&line) {
+                            Some(command) => app.command(command),
+                            None => format!("{ERROR}unknown command\n"),
+                        };
+                        let _ = stream.write_all(answer.as_bytes());
                     }
                 }
                 Ok(PostAction::Continue)
@@ -676,10 +722,25 @@ pub fn run(
     Ok(())
 }
 
-/// Ends the run through its socket.
+/// Sends a command to the run through its socket and gives the answer.
+pub fn send(command: &Command) -> Result<String, String> {
+    let line = command.line().ok_or(command::UNSENDABLE)?;
+    let mut stream = UnixStream::connect(socket_path()?).map_err(|_| "no run is active")?;
+    // A run that hangs or is stopped never answers. A large shader can take some seconds.
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
+    let mut answer = String::new();
+    stream
+        .write_all(line.as_bytes())
+        .and_then(|()| stream.read_to_string(&mut answer))
+        .map_err(|e| format!("the run gave no answer: {e}"))?;
+    Ok(answer)
+}
+
+/// Ends the run through its socket. It does not wait for the answer.
 pub fn restore() -> Result<(), String> {
+    let stop = Command::Stop.line().unwrap_or_default();
     let asked = UnixStream::connect(socket_path()?)
-        .and_then(|mut stream| stream.write_all(&[STOP]))
+        .and_then(|mut stream| stream.write_all(stop.as_bytes()))
         .is_ok();
     println!("runs asked to end: {}", u8::from(asked));
     Ok(())

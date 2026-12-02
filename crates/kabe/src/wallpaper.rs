@@ -1,12 +1,16 @@
 //! The wallpapers of a run: what each monitor draws.
 
+// Only a backend uses the show of a run.
+#![cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
+
 use std::num::NonZeroU32;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use kabe::manifest;
 use kabe::render::{self, Renderer, STILL_FORMAT};
 use kabe::shader::{Language, Source, Uniforms, wrapped_time};
+use kabe::surface::Target;
 
 use crate::args::Plan;
 
@@ -49,6 +53,11 @@ impl Wallpaper {
         kabe::shader::validate(wallpaper.source())
             .map_err(|e| format!("{}: {e}", wallpaper.shader.display()))?;
         Ok(wallpaper)
+    }
+
+    /// The shader file of the wallpaper.
+    pub fn path(&self) -> &Path {
+        &self.shader
     }
 
     pub fn source(&self) -> Source<'_> {
@@ -130,12 +139,68 @@ impl Show {
         let own = self.own(monitor).and_then(|own| own.fps);
         own.unwrap_or(self.fps)
     }
+
+    /// Puts the wallpaper at `path` on the outputs (name, target, stale mark) of `monitor`.
+    pub fn change<'a>(
+        &mut self,
+        path: PathBuf,
+        monitor: Option<&str>,
+        outputs: impl Iterator<Item = (&'a str, Option<&'a mut Target>, &'a mut bool)>,
+    ) -> Result<(), String> {
+        let wallpaper = Wallpaper::load(path)?;
+        let mut found = monitor.is_none();
+        for (name, target, stale) in outputs {
+            if monitor.is_some_and(|monitor| !monitor.eq_ignore_ascii_case(name)) {
+                continue;
+            }
+            found = true;
+            if let Some(target) = target {
+                target
+                    .set_shader(wallpaper.source())
+                    .map_err(|e| e.to_string())?;
+            }
+            *stale = true;
+        }
+        if !found {
+            return Err(format!(
+                "no monitor has the name {}",
+                monitor.unwrap_or_default()
+            ));
+        }
+        self.set(wallpaper, monitor);
+        Ok(())
+    }
+
+    fn set(&mut self, wallpaper: Wallpaper, monitor: Option<&str>) {
+        let Some(monitor) = monitor else {
+            self.main = wallpaper;
+            self.own.iter_mut().for_each(|own| own.wallpaper = None);
+            return;
+        };
+        let same = |own: &&mut Own| own.monitor.eq_ignore_ascii_case(monitor);
+        match self.own.iter_mut().find(same) {
+            Some(own) => own.wallpaper = Some(wallpaper),
+            None => self.own.push(Own {
+                monitor: monitor.to_string(),
+                wallpaper: Some(wallpaper),
+                fps: None,
+            }),
+        }
+    }
+
+    /// The line of `kabe status` for a monitor.
+    pub fn status(&self, monitor: &str, paused: bool) -> String {
+        format!(
+            "monitor {monitor}: {}, {} frames per second{}\n",
+            self.wallpaper(monitor).path().display(),
+            self.fps(monitor),
+            if paused { ", paused" } else { "" }
+        )
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
     use super::*;
 
     #[test]
@@ -187,5 +252,44 @@ mod tests {
         assert_eq!(show.fps("eDP-1"), fps(60));
         assert!(std::ptr::eq(show.wallpaper("DISPLAY2"), &show.main));
         assert!(!std::ptr::eq(show.wallpaper("edp-1"), &show.main));
+    }
+
+    #[test]
+    fn a_set_command_changes_one_monitor_or_each_one() {
+        let star = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../wallpapers/star-nest");
+        let fps = NonZeroU32::new(60).unwrap();
+        let mut show = Show {
+            main: Wallpaper::load(star.clone()).unwrap(),
+            fps,
+            own: Vec::new(),
+        };
+        let mut stale = [false, false];
+        fn outputs(
+            stale: &mut [bool; 2],
+        ) -> impl Iterator<Item = (&str, Option<&mut Target>, &mut bool)> {
+            let [first, second] = stale;
+            [("DISPLAY1", None, first), ("DISPLAY2", None, second)].into_iter()
+        }
+        show.change(star.clone(), Some("display2"), outputs(&mut stale))
+            .unwrap();
+        assert_eq!(stale, [false, true]);
+        assert!(std::ptr::eq(show.wallpaper("DISPLAY1"), &show.main));
+        assert!(!std::ptr::eq(show.wallpaper("DISPLAY2"), &show.main));
+        let error = show.change(star.clone(), Some("DISPLAY3"), outputs(&mut stale));
+        assert_eq!(error, Err("no monitor has the name DISPLAY3".to_string()));
+        let error = show.change(star.join("nope"), None, outputs(&mut stale));
+        assert!(error.is_err());
+        assert!(!std::ptr::eq(show.wallpaper("DISPLAY2"), &show.main));
+        show.change(star, None, outputs(&mut stale)).unwrap();
+        assert_eq!(stale, [true, true]);
+        assert!(std::ptr::eq(show.wallpaper("DISPLAY2"), &show.main));
+        assert!(
+            show.status("DISPLAY1", true)
+                .ends_with("60 frames per second, paused\n")
+        );
+        assert!(
+            show.status("DISPLAY1", false)
+                .starts_with("monitor DISPLAY1: ")
+        );
     }
 }

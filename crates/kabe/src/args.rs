@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 
+use kabe::command::Command;
 use kabe::pause::{OnBattery, Rules};
 use kabe::settings::{Monitor, Settings};
 use kabe::surface::FULL_SCALE;
@@ -19,6 +20,8 @@ pub enum Parsed {
     Run(Run),
     /// Draw one frame of a wallpaper off screen and save it as a picture.
     Shot(Shot),
+    /// Send a command to the run that is active.
+    Command(Command),
     /// End a run and remove its wallpaper windows.
     Restore,
 }
@@ -98,7 +101,8 @@ kabe: live shader wallpapers
 Usage: kabe run [WALLPAPER] [--fps N] [--seconds N] [--covered RULE]
                             [--battery RULE] [--scale N] [--config FILE]
        kabe shot <WALLPAPER> <PICTURE> [--size WxH] [--time S]
-       kabe restore
+       kabe set <WALLPAPER> [--monitor NAME]
+       kabe pause | resume | status | restore
        kabe [OPTIONS]
 
 Commands:
@@ -108,6 +112,11 @@ Commands:
   shot <WALLPAPER> <PICTURE>
                        draw one frame with no window and save it as a PNG
                        picture
+  set <WALLPAPER>      draw another wallpaper in the run that is active: on
+                       each monitor, or with --monitor on one (kabe status
+                       shows the names)
+  pause, resume        stop the drawing of the run, and start it again
+  status               say what each monitor of the run draws
   restore              end a run and make the desktop normal again
 
 Options for run:
@@ -128,8 +137,9 @@ Options for shot:
 
 Settings:
   The file kabe.toml in %APPDATA%\\kabe (Windows) or ~/.config/kabe (Linux)
-  can set shader, fps, covered, battery and scale. An option of the command
-  wins.
+  can set shader, fps, covered, battery and scale. A table [monitor.NAME]
+  sets shader and fps for one monitor: NAME is as in the end line of a run
+  (DISPLAY1, eDP-1). An option of the command wins, on each monitor.
 
 Options:
   -h, --help           print this help
@@ -144,6 +154,15 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Parsed, String> {
         Some("-V" | "--version") => Ok(Parsed::Version),
         Some("run") => parse_run(args),
         Some("shot") => parse_shot(args),
+        Some("set") => parse_set(args),
+        Some(word @ ("pause" | "resume" | "status")) => match args.next() {
+            None => Ok(Parsed::Command(match word {
+                "pause" => Command::Pause,
+                "resume" => Command::Resume,
+                _ => Command::Status,
+            })),
+            Some(other) => Err(format!("unknown argument {other}")),
+        },
         Some("restore") => match args.next() {
             None => Ok(Parsed::Restore),
             Some(other) => Err(format!("unknown argument {other}")),
@@ -196,6 +215,25 @@ fn parse_run(mut args: impl Iterator<Item = String>) -> Result<Parsed, String> {
         }
     }
     Ok(Parsed::Run(run))
+}
+
+fn parse_set(mut args: impl Iterator<Item = String>) -> Result<Parsed, String> {
+    let mut wallpaper = None;
+    let mut monitor = None;
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--monitor" => {
+                let name = args.next().filter(|name| !name.is_empty());
+                monitor = Some(name.ok_or("--monitor needs the name of a monitor")?);
+            }
+            _ if arg.starts_with('-') || wallpaper.is_some() => {
+                return Err(format!("unknown argument {arg}"));
+            }
+            _ => wallpaper = Some(PathBuf::from(arg)),
+        }
+    }
+    let wallpaper = wallpaper.ok_or("set needs a wallpaper")?;
+    Ok(Parsed::Command(Command::Set { wallpaper, monitor }))
 }
 
 fn parse_shot(mut args: impl Iterator<Item = String>) -> Result<Parsed, String> {
@@ -291,6 +329,10 @@ mod tests {
             "--version",
             "run",
             "shot",
+            "set <WALLPAPER>",
+            "--monitor",
+            "pause, resume",
+            "status",
             "restore",
             "--size",
             "--time",
@@ -556,6 +598,51 @@ mod tests {
                 Err("--time needs a whole number of seconds".to_string())
             );
         }
+    }
+
+    #[test]
+    fn the_commands_for_a_run_are_read() {
+        let set = |monitor: Option<&str>| {
+            Ok(Parsed::Command(Command::Set {
+                wallpaper: PathBuf::from("walls/star"),
+                monitor: monitor.map(str::to_string),
+            }))
+        };
+        assert_eq!(parse_strs(&["set", "walls/star"]), set(None));
+        assert_eq!(
+            parse_strs(&["set", "--monitor", "DISPLAY2", "walls/star"]),
+            set(Some("DISPLAY2"))
+        );
+        assert_eq!(parse_strs(&["pause"]), Ok(Parsed::Command(Command::Pause)));
+        assert_eq!(
+            parse_strs(&["resume"]),
+            Ok(Parsed::Command(Command::Resume))
+        );
+        assert_eq!(
+            parse_strs(&["status"]),
+            Ok(Parsed::Command(Command::Status))
+        );
+        assert_eq!(
+            parse_strs(&["set"]),
+            Err("set needs a wallpaper".to_string())
+        );
+        for args in [
+            &["set", "a.wgsl", "--monitor"][..],
+            &["set", "a.wgsl", "--monitor", ""],
+        ] {
+            assert_eq!(
+                parse_strs(args),
+                Err("--monitor needs the name of a monitor".to_string())
+            );
+        }
+        assert_eq!(
+            parse_strs(&["set", "a.wgsl", "b.wgsl"]),
+            Err("unknown argument b.wgsl".to_string())
+        );
+        assert_eq!(
+            parse_strs(&["pause", "now"]),
+            Err("unknown argument now".to_string())
+        );
     }
 
     #[test]

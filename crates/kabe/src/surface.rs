@@ -54,6 +54,11 @@ impl Target {
         })
     }
 
+    /// Draws another wallpaper from the next frame on. An error keeps the old one.
+    pub fn set_shader(&mut self, source: Source<'_>) -> Result<(), RenderError> {
+        self.renderer.set_shader(source)
+    }
+
     /// Changes the size of the surface to `size` in pixels.
     pub fn resize(&mut self, size: [u32; 2]) {
         [self.config.width, self.config.height] = size;

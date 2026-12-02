@@ -12,14 +12,15 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
+use kabe::command::{self, Command};
 use kabe::settings::{self, Settings};
 
 use wallpaper::{Show, Wallpaper};
 
 #[cfg(target_os = "linux")]
-use wayland::{restore, run};
+use wayland::{restore, run, send};
 #[cfg(windows)]
-use win32::{restore, run};
+use win32::{restore, run, send};
 
 #[cfg(not(any(windows, target_os = "linux")))]
 const NO_BACKEND: &str = "this platform has no wallpaper backend yet";
@@ -39,6 +40,11 @@ fn restore() -> Result<(), String> {
     Err(NO_BACKEND.to_string())
 }
 
+#[cfg(not(any(windows, target_os = "linux")))]
+fn send(_command: &Command) -> Result<String, String> {
+    Err(NO_BACKEND.to_string())
+}
+
 fn main() -> ExitCode {
     match args::parse(std::env::args().skip(1)) {
         Ok(args::Parsed::Help) => {
@@ -51,6 +57,7 @@ fn main() -> ExitCode {
         }
         Ok(args::Parsed::Run(options)) => finish(run_shader(options)),
         Ok(args::Parsed::Shot(options)) => finish(shot(options)),
+        Ok(args::Parsed::Command(command)) => finish(tell(command)),
         Ok(args::Parsed::Restore) => finish(restore()),
         Err(message) => {
             eprintln!("kabe: {message}\n\n{}", args::HELP);
@@ -99,6 +106,25 @@ fn shot(options: args::Shot) -> Result<(), String> {
     let pixels = Wallpaper::load(options.wallpaper)?.still(options.size, options.time)?;
     std::fs::write(&options.picture, kabe::png::encode(options.size, &pixels))
         .map_err(|e| format!("cannot write {picture}: {e}"))
+}
+
+/// Sends a command to the run that is active and prints its answer.
+fn tell(mut command: Command) -> Result<(), String> {
+    if let Command::Set { wallpaper, .. } = &mut command {
+        *wallpaper = std::path::absolute(&*wallpaper)
+            .map_err(|e| format!("cannot use {}: {e}", wallpaper.display()))?;
+        // The run reads the wallpaper again. This gives an error of it with no run needed.
+        Wallpaper::load(wallpaper.clone())?;
+    }
+    let answer = send(&command)?;
+    match answer.strip_prefix(command::ERROR) {
+        Some(error) => Err(error.trim_end().to_string()),
+        None if answer.is_empty() => Err("the run gave no answer".to_string()),
+        None => {
+            print!("{answer}");
+            Ok(())
+        }
+    }
 }
 
 fn finish(result: Result<(), String>) -> ExitCode {
