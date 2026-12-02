@@ -3,6 +3,8 @@
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 
+use kabe::pause::OnBattery;
+
 /// What the command line asks for.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Parsed {
@@ -27,6 +29,8 @@ pub struct Run {
     pub seconds: Option<NonZeroU32>,
     /// A monitor draws nothing while it is covered.
     pub pause_covered: bool,
+    /// The rule for battery power.
+    pub on_battery: OnBattery,
 }
 
 /// The frame limit when `--fps` is not given.
@@ -37,6 +41,7 @@ pub const HELP: &str = "\
 kabe: live shader wallpapers
 
 Usage: kabe run <SHADER> [--fps N] [--seconds N] [--covered RULE]
+                        [--battery RULE]
        kabe restore
        kabe [OPTIONS]
 
@@ -50,6 +55,8 @@ Options for run:
       --seconds N      end the run after N seconds
       --covered RULE   on a monitor that a full-screen window covers: pause
                        (default) or draw
+      --battery RULE   on battery power: pause (default), draw, or N for a
+                       limit of N frames per second
 
 Options:
   -h, --help           print this help
@@ -76,6 +83,7 @@ fn parse_run(mut args: impl Iterator<Item = String>) -> Result<Parsed, String> {
     let mut fps = DEFAULT_FPS;
     let mut seconds = None;
     let mut pause_covered = true;
+    let mut on_battery = OnBattery::Pause;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--fps" => fps = positive(&mut args, "--fps")?,
@@ -85,6 +93,16 @@ fn parse_run(mut args: impl Iterator<Item = String>) -> Result<Parsed, String> {
                     Some("pause") => true,
                     Some("draw") => false,
                     _ => return Err("--covered needs pause or draw".to_string()),
+                }
+            }
+            "--battery" => {
+                on_battery = match args.next().as_deref() {
+                    Some("pause") => OnBattery::Pause,
+                    Some("draw") => OnBattery::Draw,
+                    limit => limit
+                        .and_then(|limit| limit.parse().ok())
+                        .map(OnBattery::Limit)
+                        .ok_or("--battery needs pause, draw or a whole number above zero")?,
                 }
             }
             _ if arg.starts_with('-') || shader.is_some() => {
@@ -99,6 +117,7 @@ fn parse_run(mut args: impl Iterator<Item = String>) -> Result<Parsed, String> {
         fps,
         seconds,
         pause_covered,
+        on_battery,
     }))
 }
 
@@ -122,6 +141,7 @@ mod tests {
             fps: NonZeroU32::new(fps).unwrap(),
             seconds: seconds.map(|s| NonZeroU32::new(s).unwrap()),
             pause_covered: true,
+            on_battery: OnBattery::Pause,
         }))
     }
 
@@ -158,6 +178,7 @@ mod tests {
             "--fps",
             "--seconds",
             "--covered",
+            "--battery",
         ] {
             assert!(HELP.contains(text), "{text}");
         }
@@ -225,6 +246,30 @@ mod tests {
             assert_eq!(
                 parse_strs(args),
                 Err("--covered needs pause or draw".to_string())
+            );
+        }
+    }
+
+    #[test]
+    fn run_reads_the_rule_for_battery_power() {
+        let battery = |rule| match parse_strs(&["run", "a.wgsl", "--battery", rule]) {
+            Ok(Parsed::Run(run)) => Ok(run.on_battery),
+            other => Err(other),
+        };
+        assert_eq!(battery("pause"), Ok(OnBattery::Pause));
+        assert_eq!(battery("draw"), Ok(OnBattery::Draw));
+        assert_eq!(
+            battery("30"),
+            Ok(OnBattery::Limit(NonZeroU32::new(30).unwrap()))
+        );
+        for args in [
+            &["run", "a.wgsl", "--battery", "0"][..],
+            &["run", "a.wgsl", "--battery", "low"],
+            &["run", "a.wgsl", "--battery"],
+        ] {
+            assert_eq!(
+                parse_strs(args),
+                Err("--battery needs pause, draw or a whole number above zero".to_string())
             );
         }
     }

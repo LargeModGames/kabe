@@ -5,12 +5,13 @@
 use std::ffi::c_void;
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 use std::time::{Duration, Instant};
 
 use kabe::pacing::Pacer;
-use kabe::pause::{Paused, Rules};
+use kabe::pause::{OnBattery, Paused, Rules};
+use kabe::power;
 use kabe::shader::{Language, Source, Uniforms, wrapped_time};
 use kabe::surface::Target;
 use smithay_client_toolkit::compositor::{CompositorHandler, CompositorState, FrameCallbackData};
@@ -18,6 +19,7 @@ use smithay_client_toolkit::output::{OutputHandler, OutputState};
 use smithay_client_toolkit::presentation_time::{
     PresentTime, PresentationTimeHandler, PresentationTimeState,
 };
+use smithay_client_toolkit::reexports::calloop::channel;
 use smithay_client_toolkit::reexports::calloop::generic::Generic;
 use smithay_client_toolkit::reexports::calloop::{EventLoop, Interest, Mode, PostAction};
 use smithay_client_toolkit::reexports::calloop_wayland_source::WaylandSource;
@@ -49,6 +51,9 @@ const COVERED_AFTER: u32 = 3;
 /// The time between two frames of a covered output. Each one asks if the output shows again.
 const PROBE: Duration = Duration::from_millis(500);
 
+/// The time between two reads of the power source.
+const POWER_POLL: Duration = Duration::from_secs(2);
+
 /// One output: its layer surface, the target on that surface and its frame limit.
 struct Output {
     // The target is declared before the layer surface, so its surface drops first.
@@ -66,6 +71,8 @@ struct Output {
     last: Instant,
     created: Instant,
     frames: u32,
+    /// The output has no frame of its present size.
+    stale: bool,
     /// The last frames in a row that the compositor did not show.
     misses: u32,
     paused: Paused,
@@ -96,6 +103,7 @@ struct App {
     language: Language,
     source: String,
     rules: Rules,
+    on_battery: bool,
     start: Instant,
     outputs: Vec<Output>,
     /// Set by `kabe restore`.
@@ -136,12 +144,20 @@ impl App {
         .map_err(|e| e.to_string())
     }
 
+    /// The battery rule stops each output that has a frame of its present size.
+    fn holds(&self) -> bool {
+        self.rules.limit(false, self.on_battery).is_none()
+    }
+
     /// Draws each output whose compositor is ready and whose deadline has passed.
     fn draw(&mut self, qh: &QueueHandle<Self>, now: Instant) -> Result<(), String> {
+        let uncovered = self.rules.limit(false, self.on_battery);
         for output in &mut self.outputs {
-            let limit = self.rules.limit(output.misses >= COVERED_AFTER, false);
+            let limit = self
+                .rules
+                .limit(output.misses >= COVERED_AFTER, self.on_battery);
             output.paused.set(limit.is_none(), now);
-            if !output.ready || now < output.deadline {
+            if (uncovered.is_none() && !output.stale) || !output.ready || now < output.deadline {
                 continue;
             }
             let uniforms = Uniforms {
@@ -163,6 +179,7 @@ impl App {
             if target.draw(&uniforms).map_err(|e| e.to_string())? {
                 output.frames = output.frames.wrapping_add(1);
                 output.ready = false;
+                output.stale = false;
             }
             output.deadline = match limit {
                 Some(limit) => {
@@ -171,7 +188,10 @@ impl App {
                     }
                     output.pacer.next_deadline(now)
                 }
-                None => now + PROBE.max(Duration::from_secs(1) / self.rules.fps.get()),
+                None => {
+                    let fps = uncovered.unwrap_or(self.rules.fps).get();
+                    now + PROBE.max(Duration::from_secs(1) / fps)
+                }
             };
             output.last = now;
         }
@@ -198,6 +218,7 @@ impl CompositorHandler for App {
         };
         let factor = factor.max(1);
         output.scale = factor as u32;
+        output.stale = true;
         surface.set_buffer_scale(factor);
         let pixels = output.pixels();
         if let Some(target) = &mut output.target {
@@ -281,6 +302,7 @@ impl OutputHandler for App {
             last: now,
             created: now,
             frames: 0,
+            stale: true,
             misses: 0,
             paused: Paused::default(),
             mouse: [0.0; 2],
@@ -317,6 +339,7 @@ impl LayerShellHandler for App {
         };
         let (width, height) = configure.new_size;
         self.outputs[index].size = [width.max(1), height.max(1)];
+        self.outputs[index].stale = true;
         let pixels = self.outputs[index].pixels();
         if let Some(target) = &mut self.outputs[index].target {
             target.resize(pixels);
@@ -512,6 +535,7 @@ pub fn run(source: Source<'_>, rules: Rules, end: Option<Instant>) -> Result<(),
         language: source.language,
         source: source.text.to_string(),
         rules,
+        on_battery: false,
         start: Instant::now(),
         outputs: Vec::new(),
         stop: false,
@@ -538,16 +562,41 @@ pub fn run(source: Source<'_>, rules: Rules, end: Option<Instant>) -> Result<(),
         )
         .map_err(|e| e.error.to_string())?;
 
+    if rules.on_battery != OnBattery::Draw {
+        let (sender, receiver) = channel::channel();
+        // The read of a battery can take 0.1 s, so it must not hold up a frame.
+        std::thread::spawn(move || {
+            let mut last = false;
+            loop {
+                let now = on_battery();
+                if now != last && sender.send(now).is_err() {
+                    return;
+                }
+                last = now;
+                std::thread::sleep(POWER_POLL);
+            }
+        });
+        event_loop
+            .handle()
+            .insert_source(receiver, |event, _, app| {
+                if let channel::Event::Msg(on_battery) = event {
+                    app.on_battery = on_battery;
+                }
+            })
+            .map_err(|e| e.error.to_string())?;
+    }
+
     loop {
         let now = Instant::now();
         if app.stop || end.is_some_and(|end| now >= end) {
             break;
         }
         app.draw(&qh, now)?;
+        let holds = app.holds();
         let wake = app
             .outputs
             .iter()
-            .filter(|output| output.ready)
+            .filter(|output| output.ready && !(holds && !output.stale))
             .map(|output| output.deadline)
             .chain(end)
             .min();
@@ -584,6 +633,15 @@ pub fn restore() -> Result<(), String> {
         .is_ok();
     println!("runs asked to end: {}", u8::from(asked));
     Ok(())
+}
+
+/// Says if the machine runs on battery power.
+fn on_battery() -> bool {
+    #[cfg(debug_assertions)]
+    if let Some(supplies) = std::env::var_os("KABE_TEST_SUPPLIES") {
+        return power::on_battery(Path::new(&supplies));
+    }
+    power::on_battery(Path::new(power::SUPPLIES))
 }
 
 fn socket_path() -> Result<PathBuf, String> {

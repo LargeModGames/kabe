@@ -9,7 +9,7 @@ mod win32;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use kabe::pause::{OnBattery, Rules};
+use kabe::pause::Rules;
 use kabe::shader::{Language, Source};
 
 #[cfg(target_os = "linux")]
@@ -67,7 +67,7 @@ fn run_shader(options: &args::Run) -> Result<(), String> {
     let rules = Rules {
         fps: options.fps,
         pause_covered: options.pause_covered,
-        on_battery: OnBattery::Draw,
+        on_battery: options.on_battery,
     };
     run(source, rules, end)
 }

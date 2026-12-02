@@ -35,6 +35,10 @@ const DWMWA_CLOAKED: u32 = 14;
 /// The rectangle of a window that the user sees, without its resize borders.
 const DWMWA_EXTENDED_FRAME_BOUNDS: u32 = 9;
 
+// The `windows` crate has this call behind the feature `Win32_System_Power`. The status has
+// 12 bytes, and the first one is the state of the charger.
+windows::core::link!("kernel32.dll" "system" fn GetSystemPowerStatus(status: *mut [u8; 12]) -> BOOL);
+
 const CLASS: PCWSTR = w!("kabe-wallpaper");
 
 /// Asks Progman to draw the system wallpaper in a child window of its own.
@@ -199,9 +203,10 @@ pub fn run(source: Source<'_>, rules: Rules, end: Option<Instant>) -> Result<(),
         }
         if now >= next_poll {
             next_poll = now + POLL;
+            let on_battery = on_battery();
             let areas: Vec<RECT> = outputs.iter().map(|output| output.window.area).collect();
             for (output, covered) in outputs.iter_mut().zip(covered(progman, &areas)) {
-                let limit = rules.limit(covered, false);
+                let limit = rules.limit(covered, on_battery);
                 output.paused.set(limit.is_none(), now);
                 if let Some(limit) = limit
                     && pacer.fps() != limit
@@ -415,6 +420,17 @@ fn opaque_rect(hwnd: HWND) -> Option<RECT> {
         .ok()?;
         Some(rect)
     }
+}
+
+/// Says if the machine runs on battery power.
+fn on_battery() -> bool {
+    #[cfg(debug_assertions)]
+    if let Some(supplies) = std::env::var_os("KABE_TEST_SUPPLIES") {
+        return kabe::power::on_battery(std::path::Path::new(&supplies));
+    }
+    let mut status = [0u8; 12];
+    // 0: the charger is offline. 1: it is online. 255: not known.
+    unsafe { GetSystemPowerStatus(&mut status) }.as_bool() && status[0] == 0
 }
 
 /// Waits for a window message, at most until `until`.
