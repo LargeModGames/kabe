@@ -10,11 +10,14 @@ use std::ptr::NonNull;
 use std::time::{Duration, Instant};
 
 use kabe::pacing::Pacer;
-use kabe::pause::Rules;
+use kabe::pause::{Paused, Rules};
 use kabe::shader::{Language, Source, Uniforms, wrapped_time};
 use kabe::surface::Target;
 use smithay_client_toolkit::compositor::{CompositorHandler, CompositorState, FrameCallbackData};
 use smithay_client_toolkit::output::{OutputHandler, OutputState};
+use smithay_client_toolkit::presentation_time::{
+    PresentTime, PresentationTimeHandler, PresentationTimeState,
+};
 use smithay_client_toolkit::reexports::calloop::generic::Generic;
 use smithay_client_toolkit::reexports::calloop::{EventLoop, Interest, Mode, PostAction};
 use smithay_client_toolkit::reexports::calloop_wayland_source::WaylandSource;
@@ -22,7 +25,8 @@ use smithay_client_toolkit::reexports::client::globals::registry_queue_init;
 use smithay_client_toolkit::reexports::client::protocol::{
     wl_output, wl_pointer, wl_seat, wl_surface,
 };
-use smithay_client_toolkit::reexports::client::{Connection, Proxy, QueueHandle};
+use smithay_client_toolkit::reexports::client::{Connection, Proxy, QueueHandle, WEnum};
+use smithay_client_toolkit::reexports::protocols::wp::presentation_time::client::wp_presentation_feedback;
 use smithay_client_toolkit::registry::{ProvidesRegistryState, RegistryState};
 use smithay_client_toolkit::seat::pointer::{
     CursorIcon, PointerEvent, PointerEventKind, PointerHandler, ThemeSpec, ThemedPointer,
@@ -38,6 +42,12 @@ use wgpu::rwh::{RawDisplayHandle, RawWindowHandle, WaylandDisplayHandle, Wayland
 
 /// The byte that `kabe restore` sends to the socket of a run.
 const STOP: u8 = b'q';
+
+/// An output is covered after this many frames in a row that the compositor did not show.
+const COVERED_AFTER: u32 = 3;
+
+/// The time between two frames of a covered output. Each one asks if the output shows again.
+const PROBE: Duration = Duration::from_millis(500);
 
 /// One output: its layer surface, the target on that surface and its frame limit.
 struct Output {
@@ -56,6 +66,9 @@ struct Output {
     last: Instant,
     created: Instant,
     frames: u32,
+    /// The last frames in a row that the compositor did not show.
+    misses: u32,
+    paused: Paused,
     /// The last pointer position on this output, in pixels.
     mouse: [f32; 2],
 }
@@ -70,6 +83,7 @@ struct App {
     registry: RegistryState,
     output_state: OutputState,
     seat_state: SeatState,
+    presentation: PresentationTimeState,
     shm: Shm,
     pointer: Option<ThemedPointer>,
     compositor: CompositorState,
@@ -81,7 +95,7 @@ struct App {
     queue: wgpu::Queue,
     language: Language,
     source: String,
-    pacer: Pacer,
+    rules: Rules,
     start: Instant,
     outputs: Vec<Output>,
     /// Set by `kabe restore`.
@@ -125,6 +139,8 @@ impl App {
     /// Draws each output whose compositor is ready and whose deadline has passed.
     fn draw(&mut self, qh: &QueueHandle<Self>, now: Instant) -> Result<(), String> {
         for output in &mut self.outputs {
+            let limit = self.rules.limit(output.misses >= COVERED_AFTER, false);
+            output.paused.set(limit.is_none(), now);
             if !output.ready || now < output.deadline {
                 continue;
             }
@@ -142,11 +158,21 @@ impl App {
             // the target makes that commit.
             let surface = output.layer.wl_surface();
             surface.frame(qh, FrameCallbackData(surface.clone()));
+            // The answer says if the compositor showed this frame. Not each compositor gives one.
+            let _ = self.presentation.feedback(surface, qh);
             if target.draw(&uniforms).map_err(|e| e.to_string())? {
                 output.frames = output.frames.wrapping_add(1);
                 output.ready = false;
             }
-            output.deadline = output.pacer.next_deadline(now);
+            output.deadline = match limit {
+                Some(limit) => {
+                    if output.pacer.fps() != limit {
+                        output.pacer = Pacer::new(limit);
+                    }
+                    output.pacer.next_deadline(now)
+                }
+                None => now + PROBE.max(Duration::from_secs(1) / self.rules.fps.get()),
+            };
             output.last = now;
         }
         Ok(())
@@ -249,12 +275,14 @@ impl OutputHandler for App {
             wl_output,
             size: [1; 2],
             scale: 1,
-            pacer: self.pacer.clone(),
+            pacer: Pacer::new(self.rules.fps),
             ready: false,
             deadline: now,
             last: now,
             created: now,
             frames: 0,
+            misses: 0,
+            paused: Paused::default(),
             mouse: [0.0; 2],
         });
     }
@@ -377,6 +405,45 @@ impl PointerHandler for App {
     }
 }
 
+impl PresentationTimeHandler for App {
+    fn presentation_time_state(&mut self) -> &mut PresentationTimeState {
+        &mut self.presentation
+    }
+
+    fn presented(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wp_presentation_feedback::WpPresentationFeedback,
+        surface: &wl_surface::WlSurface,
+        _: Vec<wl_output::WlOutput>,
+        _: PresentTime,
+        _: u32,
+        _: u64,
+        _: WEnum<wp_presentation_feedback::Kind>,
+    ) {
+        if let Some(output) = self.output_of(surface) {
+            // A covered output shows again, so its next frame does not wait.
+            if output.misses >= COVERED_AFTER {
+                output.deadline = Instant::now();
+            }
+            output.misses = 0;
+        }
+    }
+
+    fn discarded(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wp_presentation_feedback::WpPresentationFeedback,
+        surface: &wl_surface::WlSurface,
+    ) {
+        if let Some(output) = self.output_of(surface) {
+            output.misses = output.misses.saturating_add(1);
+        }
+    }
+}
+
 impl ShmHandler for App {
     fn shm_state(&mut self) -> &mut Shm {
         &mut self.shm
@@ -432,6 +499,7 @@ pub fn run(source: Source<'_>, rules: Rules, end: Option<Instant>) -> Result<(),
         registry: RegistryState::new(&globals),
         output_state: OutputState::new(&globals, &qh),
         seat_state: SeatState::new(&globals, &qh),
+        presentation: PresentationTimeState::bind(&globals, &qh),
         shm,
         pointer: None,
         compositor,
@@ -443,7 +511,7 @@ pub fn run(source: Source<'_>, rules: Rules, end: Option<Instant>) -> Result<(),
         queue,
         language: source.language,
         source: source.text.to_string(),
-        pacer: Pacer::new(rules.fps),
+        rules,
         start: Instant::now(),
         outputs: Vec::new(),
         stop: false,
@@ -492,14 +560,17 @@ pub fn run(source: Source<'_>, rules: Rules, end: Option<Instant>) -> Result<(),
         }
     }
 
+    let now = Instant::now();
     for (index, output) in app.outputs.iter().enumerate() {
         let [width, height] = output.pixels();
-        let seconds = output.created.elapsed().as_secs_f64();
+        let seconds = (now - output.created).as_secs_f64();
         println!(
-            "monitor {}: {width}x{height}, {} frames in {seconds:.1} s ({:.1} per second)",
+            "monitor {}: {width}x{height}, {} frames in {seconds:.1} s ({:.1} per second), \
+             paused {:.1} s",
             index + 1,
             output.frames,
-            f64::from(output.frames) / seconds
+            f64::from(output.frames) / seconds,
+            output.paused.total(now).as_secs_f64()
         );
     }
     let _ = std::fs::remove_file(&path);
