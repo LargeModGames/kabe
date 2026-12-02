@@ -67,6 +67,14 @@ fn lobe(p: vec2<f32>, centre: vec2<f32>, radius: f32) -> f32 {
     return exp(-dot(d, d));
 }
 
+// How many times a hand turns in the hour: its own count times the speed of the manifest,
+// rounded to a whole number. A whole number of turns keeps the picture at 3600 s the same as
+// at 0 s. A speed below 1 counts as 1. The comments in this file give each count and each
+// time for speed 1.
+fn hourly(count: f32) -> f32 {
+    return round(count * max(1.0, f32(speed)));
+}
+
 fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
     let res = kabe.resolution;
     // One unit is the height of a 16:9 screen of the same area, so a tall or a wide screen
@@ -78,9 +86,9 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
     // The clock. The slow hand turns once in the hour and carries the whole field round a
     // circle. The two warps sway 5 and 11 times in the hour, so the picture at 3600 s is
     // the one at 0 s.
-    let hand = circle(fract(1.0 * kabe.time / 3600.0));
-    let sway = circle(fract(5.0 * kabe.time / 3600.0));
-    let ripple = circle(fract(11.0 * kabe.time / 3600.0));
+    let hand = circle(fract(hourly(1.0) * kabe.time / 3600.0));
+    let sway = circle(fract(hourly(5.0) * kabe.time / 3600.0));
+    let ripple = circle(fract(hourly(11.0) * kabe.time / 3600.0));
     let n = p + SEED + 0.35 * hand;
 
     // Two steps of warp: the second one is read in the space that the first one bent, so

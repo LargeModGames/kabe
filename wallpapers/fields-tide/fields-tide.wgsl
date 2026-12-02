@@ -29,9 +29,13 @@ fn field(p: vec2<f32>) -> f32 {
     return 2.9 * gnoise(p);
 }
 
-// A point on a circle that closes K times in the hour.
+// A point on a circle that closes k times in the hour at speed 1, and more often at a higher
+// speed of the manifest. The count is rounded to a whole number, so the picture at 3600 s is
+// the picture at 0 s. A speed below 1 counts as 1. The comments in this file give each count
+// and each time for speed 1.
 fn orbit(k: f32, shift: f32) -> vec2<f32> {
-    let a = TAU * (fract(k * kabe.time / 3600.0) + k * START) + shift;
+    let count = round(k * max(1.0, f32(speed)));
+    let a = TAU * (fract(count * kabe.time / 3600.0) + count * START) + shift;
     return vec2<f32>(cos(a), sin(a));
 }
 

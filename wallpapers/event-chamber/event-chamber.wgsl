@@ -320,6 +320,14 @@ fn luminance(c: vec3<f32>) -> f32 {
     return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
 }
 
+// How many times a hand turns in the hour: its own count times the speed of the manifest,
+// rounded to a whole number. A whole number of turns keeps the picture at 3600 s the same as
+// at 0 s. A speed below 1 counts as 1. The comments in this file give each count and each
+// time for speed 1.
+fn hourly(count: f32) -> f32 {
+    return round(count * max(1.0, f32(speed)));
+}
+
 fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
     let res = kabe.resolution;
     // Pixels in one plate unit: the plate is one unit high, or a little less on a tall screen.
@@ -335,7 +343,7 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
 
     // The only clock: one phase that runs from 0 to 1 in the hour. The plate drifts a few
     // pixels with it.
-    let hour = fract(1.0 * kabe.time / 3600.0);
+    let hour = fract(hourly(1.0) * kabe.time / 3600.0);
     let p = frag_coord / unit_px - 0.004 * heading(TAU * hour);
     // The frame of the knot: x along the beam, y down.
     let k = rotate(p - centre, -BEAM_ANGLE);

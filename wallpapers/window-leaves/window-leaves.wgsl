@@ -19,9 +19,13 @@ const WINDOW_TOP: f32 = 1.0;
 // The share of the sun that the leaf masses still let through, besides their sun images.
 const LEAF_FLOOR: f32 = 0.2;
 
-// An angle that makes k whole turns in the hour, so the picture at 3600 s is the picture at 0 s.
+// An angle that makes k turns in the hour at speed 1, and more at a higher speed of the
+// manifest. The count is rounded to a whole number, so the picture at 3600 s is the picture at
+// 0 s. A speed below 1 counts as 1. The comments in this file give each count and each time
+// for speed 1.
 fn turn(k: f32) -> f32 {
-    return TAU * fract(k * kabe.time / 3600.0);
+    let count = round(k * max(1.0, f32(speed)));
+    return TAU * fract(count * kabe.time / 3600.0);
 }
 
 fn hash21(p: vec2<f32>) -> f32 {

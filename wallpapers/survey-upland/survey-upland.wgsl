@@ -348,6 +348,14 @@ fn sheet_marks(p: vec2<f32>, frag_coord: vec2<f32>, res: vec2<f32>, unit: f32, l
     return max(crosses, edge_ticks) * step(0.1 * res.x, meridian_x);
 }
 
+// How many times a hand turns in the hour: its own count times the speed of the manifest,
+// rounded to a whole number. A whole number of turns keeps the picture at 3600 s the same as
+// at 0 s. A speed below 1 counts as 1. The comments in this file give each count and each
+// time for speed 1.
+fn hourly(count: f32) -> f32 {
+    return round(count * max(1.0, f32(speed)));
+}
+
 fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
     let res = kabe.resolution;
     // One map unit in pixels. A tall screen gets a smaller unit, so the lake and the ridge stay on the sheet.
@@ -371,7 +379,7 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
     // The weight hand turns once in the hour (K = 1). It starts on the steep south-east flank
     // of the ridge. The flank that faces it gets wider, stronger contours and hachures: on
     // light paper that ink reads as shade, on dark paper as light, so the relief reads in both.
-    let angle = 0.93 + TAU * fract(1.0 * kabe.time / 3600.0);
+    let angle = 0.93 + TAU * fract(hourly(1.0) * kabe.time / 3600.0);
     let hand = vec2<f32>(cos(angle), sin(angle));
     let weight = 0.5 - 0.5 * dot(uphill, hand);
 
@@ -420,7 +428,7 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
     let line_n = round(lq);
     let line_gap = 2.0 * sqrt(max(depth, 1e-5) * 0.004) / slope;
     // The only other motion: a faint swell of width that runs in through the lining lines (K = 6).
-    let swell = 0.5 + 0.5 * cos(TAU * (fract(6.0 * kabe.time / 3600.0) - line_n / 5.0));
+    let swell = 0.5 + 0.5 * cos(TAU * (fract(hourly(6.0) * kabe.time / 3600.0) - line_n / 5.0));
     let lining = stroke(abs(lq - line_n) * line_gap, max(0.8 * lu, 1.0) * (1.0 + 0.3 * swell))
         * step(0.5, line_n) * step(line_n, 2.0);
     let shore_line = stroke(abs(shore), max(lu, 1.0));

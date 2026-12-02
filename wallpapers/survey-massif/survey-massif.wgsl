@@ -296,6 +296,14 @@ fn hachures(px: vec2<f32>, up: vec2<f32>, h: f32, gp: f32, shade: f32, scale: f3
     return ink;
 }
 
+// How many times a hand turns in the hour: its own count times the speed of the manifest,
+// rounded to a whole number. A whole number of turns keeps the picture at 3600 s the same as
+// at 0 s. A speed below 1 counts as 1. The comments in this file give each count and each
+// time for speed 1.
+fn hourly(count: f32) -> f32 {
+    return round(count * max(1.0, f32(speed)));
+}
+
 fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
     let res = kabe.resolution;
     // One map unit in pixels, and the middle of the view. A tall screen sees a narrower strip
@@ -322,7 +330,7 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
 
     // The light turns once in the hour. A flank that faces away from it gets more ink; flat
     // ground has no flank and stays in between.
-    let ang = -0.75 * PI + 2.0 * PI * fract(1.0 * kabe.time / 3600.0);
+    let ang = -0.75 * PI + 2.0 * PI * fract(hourly(1.0) * kabe.time / 3600.0);
     let light = vec2<f32>(cos(ang), sin(ang));
     let shade = 0.5 + 0.5 * dot(up, light) * smoothstep(0.4, 3.0, slope);
 
@@ -396,7 +404,7 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
     // motion: a slow swell in the width of the linings (K = 6).
     let lined = step(540.0, unit);
     let ring = clamp(round(depth / TARN_LINING), 1.0, 2.0);
-    let swell = 0.5 + 0.5 * cos(2.0 * PI * (fract(6.0 * kabe.time / 3600.0) - ring / 3.0));
+    let swell = 0.5 + 0.5 * cos(2.0 * PI * (fract(hourly(6.0) * kabe.time / 3600.0) - ring / 3.0));
     let lining = stroke(abs(depth - ring * TARN_LINING) / depth_step, lu * mix(0.6, 1.0, swell)) * step(lu, shore_px) * lined;
     var water = max(stroke(abs(shore_px), 1.5 * lu), 0.8 * lining);
     let run = OUTLET_X - p.x;

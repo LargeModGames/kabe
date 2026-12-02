@@ -29,9 +29,12 @@ const SOFTNESS: f32 = 0.04;
 const TONE_STEP: f32 = 0.11;
 const TONE_STEP_LIGHT: f32 = 0.06;
 
-// A phase that turns k times in the hour. k is a whole number, so nothing jumps at the wrap.
+// A phase that turns k times in the hour at speed 1, and more often at a higher speed of the
+// manifest. The count is rounded to a whole number, so nothing jumps at the wrap. A speed
+// below 1 counts as 1. The comments in this file give each count and each time for speed 1.
 fn phase(k: f32) -> f32 {
-    return TAU * fract(k * kabe.time / 3600.0);
+    let count = round(k * max(1.0, f32(speed)));
+    return TAU * fract(count * kabe.time / 3600.0);
 }
 
 fn hash21(p: vec2<f32>) -> f32 {
