@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use kabe::pause::{OnBattery, Rules};
 use kabe::settings::Settings;
+use kabe::surface::FULL_SCALE;
 
 /// What the command line asks for.
 #[derive(Debug, PartialEq, Eq)]
@@ -30,8 +31,8 @@ pub struct Run {
     pub config: Option<PathBuf>,
 }
 
-/// The shader and the rules of a run. The `given` settings win over the ones of the `file`.
-pub fn resolve(given: Settings, file: Settings) -> Result<(PathBuf, Rules), String> {
+/// The shader, the rules and the render scale of a run. `given` wins over `file`.
+pub fn resolve(given: Settings, file: Settings) -> Result<(PathBuf, Rules, NonZeroU32), String> {
     let settings = given.or(file);
     let shader = settings
         .shader
@@ -41,7 +42,7 @@ pub fn resolve(given: Settings, file: Settings) -> Result<(PathBuf, Rules), Stri
         pause_covered: settings.pause_covered.unwrap_or(true),
         on_battery: settings.on_battery.unwrap_or(OnBattery::Pause),
     };
-    Ok((shader, rules))
+    Ok((shader, rules, settings.scale.unwrap_or(FULL_SCALE)))
 }
 
 /// The frame limit when `--fps` is not given.
@@ -52,7 +53,7 @@ pub const HELP: &str = "\
 kabe: live shader wallpapers
 
 Usage: kabe run [WALLPAPER] [--fps N] [--seconds N] [--covered RULE]
-                            [--battery RULE] [--config FILE]
+                            [--battery RULE] [--scale N] [--config FILE]
        kabe restore
        kabe [OPTIONS]
 
@@ -69,11 +70,15 @@ Options for run:
                        covers: pause (default) or draw
       --battery RULE   on battery power: pause (default), draw, or N for a
                        limit of N frames per second
+      --scale N        draw the picture at N percent of the monitor size and
+                       scale it up: less work for the graphics card (default
+                       100)
       --config FILE    read the settings from FILE
 
 Settings:
   The file kabe.toml in %APPDATA%\\kabe (Windows) or ~/.config/kabe (Linux)
-  can set shader, fps, covered and battery. An option of the command wins.
+  can set shader, fps, covered, battery and scale. An option of the command
+  wins.
 
 Options:
   -h, --help           print this help
@@ -119,6 +124,14 @@ fn parse_run(mut args: impl Iterator<Item = String>) -> Result<Parsed, String> {
                             .ok_or("--battery needs pause, draw or a whole number above zero")?,
                     ),
                 }
+            }
+            "--scale" => {
+                let scale = positive(&mut args, "--scale").ok();
+                run.settings.scale = Some(
+                    scale
+                        .filter(|scale| *scale <= FULL_SCALE)
+                        .ok_or("--scale needs a whole number from 1 to 100")?,
+                );
             }
             "--config" => {
                 let file = args.next().ok_or("--config needs a settings file")?;
@@ -193,6 +206,7 @@ mod tests {
             "--seconds",
             "--covered",
             "--battery",
+            "--scale",
             "--config",
         ] {
             assert!(HELP.contains(text), "{text}");
@@ -239,13 +253,18 @@ mod tests {
             fps: NonZeroU32::new(144),
             pause_covered: Some(false),
             on_battery: Some(OnBattery::Draw),
+            scale: NonZeroU32::new(50),
         };
         let rules = Rules {
             fps: NonZeroU32::new(30).unwrap(),
             pause_covered: false,
             on_battery: OnBattery::Draw,
         };
-        assert_eq!(resolve(given, file), Ok((PathBuf::from("a.glsl"), rules)));
+        let scale = NonZeroU32::new(50).unwrap();
+        assert_eq!(
+            resolve(given, file),
+            Ok((PathBuf::from("a.glsl"), rules, scale))
+        );
     }
 
     #[test]
@@ -259,9 +278,10 @@ mod tests {
             pause_covered: true,
             on_battery: OnBattery::Pause,
         };
+        let full = NonZeroU32::new(100).unwrap();
         assert_eq!(
             resolve(given, Settings::default()),
-            Ok((PathBuf::from("a.wgsl"), rules))
+            Ok((PathBuf::from("a.wgsl"), rules, full))
         );
         let error = resolve(Settings::default(), Settings::default()).unwrap_err();
         assert!(error.starts_with("run needs a wallpaper"), "{error}");
@@ -332,6 +352,27 @@ mod tests {
             assert_eq!(
                 parse_strs(args),
                 Err("--battery needs pause, draw or a whole number above zero".to_string())
+            );
+        }
+    }
+
+    #[test]
+    fn run_reads_the_render_scale() {
+        let scale = |value| match parse_strs(&["run", "a.wgsl", "--scale", value]) {
+            Ok(Parsed::Run(run)) => Ok(run.settings.scale),
+            other => Err(other),
+        };
+        assert_eq!(scale("50"), Ok(NonZeroU32::new(50)));
+        assert_eq!(scale("100"), Ok(NonZeroU32::new(100)));
+        for args in [
+            &["run", "a.wgsl", "--scale", "0"][..],
+            &["run", "a.wgsl", "--scale", "101"],
+            &["run", "a.wgsl", "--scale", "0.5"],
+            &["run", "a.wgsl", "--scale"],
+        ] {
+            assert_eq!(
+                parse_strs(args),
+                Err("--scale needs a whole number from 1 to 100".to_string())
             );
         }
     }

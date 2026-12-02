@@ -1,7 +1,18 @@
 //! The surface of one output and the renderer that draws on it.
 
+use std::num::NonZeroU32;
+
 use crate::render::{RenderError, Renderer};
 use crate::shader::{Source, Uniforms};
+
+/// The render scale that draws each pixel of a monitor, in percent.
+pub const FULL_SCALE: NonZeroU32 = NonZeroU32::new(100).unwrap();
+
+/// The size of the picture for a monitor of `size` pixels at a render scale in percent.
+#[must_use]
+pub fn scaled(size: [u32; 2], percent: NonZeroU32) -> [u32; 2] {
+    size.map(|side| (u64::from(side) * u64::from(percent.get()) / 100).max(1) as u32)
+}
 
 /// A configured surface with a renderer for its format.
 #[derive(Debug)]
@@ -63,5 +74,22 @@ impl Target {
         self.renderer.render(&texture.texture, uniforms)?;
         self.queue.present(texture);
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_render_scale_makes_each_side_smaller_and_never_empty() {
+        let percent = |percent| NonZeroU32::new(percent).unwrap();
+        assert_eq!(scaled([2560, 1440], FULL_SCALE), [2560, 1440]);
+        assert_eq!(scaled([2560, 1440], percent(50)), [1280, 720]);
+        assert_eq!(scaled([1920, 1080], percent(75)), [1440, 810]);
+        assert_eq!(scaled([1921, 1081], percent(50)), [960, 540]);
+        assert_eq!(scaled([1920, 1080], percent(1)), [19, 10]);
+        assert_eq!(scaled([50, 1], percent(1)), [1, 1]);
+        assert_eq!(scaled([u32::MAX, 1], FULL_SCALE), [u32::MAX, 1]);
     }
 }

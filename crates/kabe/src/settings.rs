@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use crate::pause::OnBattery;
+use crate::surface::FULL_SCALE;
 
 /// The settings of a run. A value that nobody gave is `None`.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -19,6 +20,8 @@ pub struct Settings {
     pub pause_covered: Option<bool>,
     /// The rule for battery power.
     pub on_battery: Option<OnBattery>,
+    /// The render scale in percent, from 1 to 100.
+    pub scale: Option<NonZeroU32>,
 }
 
 impl Settings {
@@ -30,6 +33,7 @@ impl Settings {
             fps: self.fps.or(other.fps),
             pause_covered: self.pause_covered.or(other.pause_covered),
             on_battery: self.on_battery.or(other.on_battery),
+            scale: self.scale.or(other.scale),
         }
     }
 }
@@ -42,6 +46,7 @@ struct File {
     fps: Option<NonZeroU32>,
     covered: Option<Rule>,
     battery: Option<Battery>,
+    scale: Option<NonZeroU32>,
 }
 
 #[derive(Deserialize)]
@@ -67,6 +72,9 @@ pub fn parse(text: &str) -> Result<Settings, String> {
     if let Some(shader) = &file.shader {
         plain_path(shader)?;
     }
+    if file.scale.is_some_and(|scale| scale > FULL_SCALE) {
+        return Err("`scale` must be a whole number from 1 to 100".to_string());
+    }
     Ok(Settings {
         shader: file.shader,
         fps: file.fps,
@@ -76,6 +84,7 @@ pub fn parse(text: &str) -> Result<Settings, String> {
             Battery::Rule(Rule::Draw) => OnBattery::Draw,
             Battery::Limit(limit) => OnBattery::Limit(limit),
         }),
+        scale: file.scale,
     })
 }
 
@@ -129,7 +138,8 @@ mod tests {
 
     #[test]
     fn a_file_with_each_key_is_read() {
-        let text = "shader = 'a.glsl'\nfps = 30\ncovered = \"draw\"\nbattery = \"pause\"\n";
+        let text =
+            "shader = 'a.glsl'\nfps = 30\ncovered = \"draw\"\nbattery = \"pause\"\nscale = 50\n";
         assert_eq!(
             parse(text),
             Ok(Settings {
@@ -137,6 +147,7 @@ mod tests {
                 fps: fps(30),
                 pause_covered: Some(false),
                 on_battery: Some(OnBattery::Pause),
+                scale: fps(50),
             })
         );
     }
@@ -178,6 +189,15 @@ mod tests {
     }
 
     #[test]
+    fn the_render_scale_is_a_percent_from_1_to_100() {
+        assert_eq!(parse("scale = 100").unwrap().scale, Some(FULL_SCALE));
+        assert_eq!(parse("scale = 1").unwrap().scale, fps(1));
+        assert!(parse("scale = 101").unwrap_err().contains("from 1 to 100"));
+        assert!(parse("scale = 0").is_err());
+        assert!(parse("scale = 0.5").is_err());
+    }
+
+    #[test]
     fn an_error_names_the_line() {
         for text in [
             "fps = 60\nnope = 1\n",
@@ -201,6 +221,7 @@ mod tests {
             fps: fps(144),
             pause_covered: Some(false),
             on_battery: None,
+            scale: fps(75),
         };
         assert_eq!(
             given.or(other),
@@ -209,6 +230,7 @@ mod tests {
                 fps: fps(30),
                 pause_covered: Some(false),
                 on_battery: None,
+                scale: fps(75),
             }
         );
     }

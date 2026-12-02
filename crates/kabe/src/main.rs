@@ -27,6 +27,7 @@ const NO_BACKEND: &str = "this platform has no wallpaper backend yet";
 fn run(
     _source: Source<'_>,
     _rules: kabe::pause::Rules,
+    _scale: std::num::NonZeroU32,
     _end: Option<Instant>,
 ) -> Result<(), String> {
     Err(NO_BACKEND.to_string())
@@ -76,7 +77,7 @@ fn file_settings(config: Option<&Path>) -> Result<Settings, String> {
 
 fn run_shader(options: args::Run) -> Result<(), String> {
     let file = file_settings(options.config.as_deref())?;
-    let (mut shader, rules) = args::resolve(options.settings, file)?;
+    let (mut shader, rules, scale) = args::resolve(options.settings, file)?;
     let manifest = match manifest::of(&shader) {
         Some(file) => Some(
             manifest::load(&file)
@@ -108,7 +109,7 @@ fn run_shader(options: args::Run) -> Result<(), String> {
     let end = options
         .seconds
         .map(|seconds| Instant::now() + Duration::from_secs(seconds.get().into()));
-    run(source, rules, end)
+    run(source, rules, scale, end)
 }
 
 fn finish(result: Result<(), String>) -> ExitCode {

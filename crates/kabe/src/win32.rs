@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use kabe::pacing::Pacer;
 use kabe::pause::{Paused, Rules};
 use kabe::shader::{Source, Uniforms, wrapped_time};
-use kabe::surface::Target;
+use kabe::surface::{FULL_SCALE, Target, scaled};
 use wgpu::rwh::{RawDisplayHandle, RawWindowHandle, Win32WindowHandle, WindowsDisplayHandle};
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
@@ -48,6 +48,8 @@ static STOP: AtomicBool = AtomicBool::new(false);
 struct Window {
     hwnd: HWND,
     size: [u32; 2],
+    /// The size of the picture in pixels: `size` at the render scale.
+    drawn: [u32; 2],
     /// The rectangle of the monitor in screen coordinates.
     area: RECT,
     /// The name of the display of the monitor.
@@ -140,7 +142,7 @@ impl Output {
             adapter,
             device.clone(),
             queue.clone(),
-            window.size,
+            window.drawn,
             source,
         )
         .map_err(|e| e.to_string())?;
@@ -172,9 +174,14 @@ impl Output {
         unsafe {
             let _ = ScreenToClient(self.window.hwnd, &mut mouse);
         }
+        let [size, drawn] =
+            [self.window.size, self.window.drawn].map(|s| s.map(|side| side as f32));
         let uniforms = Uniforms {
-            resolution: self.window.size.map(|side| side as f32),
-            mouse: [mouse.x as f32, mouse.y as f32],
+            resolution: drawn,
+            mouse: [
+                mouse.x as f32 * drawn[0] / size[0],
+                mouse.y as f32 * drawn[1] / size[1],
+            ],
             time: wrapped_time(now - start),
             delta: (now - self.last).as_secs_f32(),
             frame: self.frames,
@@ -189,7 +196,12 @@ impl Output {
 }
 
 /// Draws `source` on each monitor until Ctrl+C, `kabe restore` or `end`.
-pub fn run(source: Source<'_>, rules: Rules, end: Option<Instant>) -> Result<(), String> {
+pub fn run(
+    source: Source<'_>,
+    rules: Rules,
+    scale: NonZeroU32,
+    end: Option<Instant>,
+) -> Result<(), String> {
     let progman = find_progman()?;
     unsafe {
         SendMessageTimeoutW(
@@ -225,6 +237,13 @@ pub fn run(source: Source<'_>, rules: Rules, end: Option<Instant>) -> Result<(),
         pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
             .map_err(|e| format!("cannot open the graphics adapter: {e}"))?;
 
+    // DX12 stretches a picture that is smaller than its window. Vulkan does not.
+    let scale = if scale < FULL_SCALE && adapter.get_info().backend != wgpu::Backend::Dx12 {
+        eprintln!("kabe: only DX12 can scale the picture up, so the render scale is not used");
+        FULL_SCALE
+    } else {
+        scale
+    };
     let module: HINSTANCE = unsafe { GetModuleHandleW(None) }
         .map_err(|e| e.to_string())?
         .into();
@@ -240,7 +259,7 @@ pub fn run(source: Source<'_>, rules: Rules, end: Option<Instant>) -> Result<(),
     let mut outputs = monitors()
         .into_iter()
         .map(|(monitor, display)| {
-            let window = create_window(progman, icons, module, monitor, display)?;
+            let window = create_window(progman, icons, module, monitor, display, scale)?;
             Output::new(&instance, &adapter, &device, &queue, module, window, source)
         })
         .collect::<Result<Vec<_>, String>>()?;
@@ -298,7 +317,7 @@ pub fn run(source: Source<'_>, rules: Rules, end: Option<Instant>) -> Result<(),
     let now = Instant::now();
     let seconds = (now - start).as_secs_f64();
     for (index, output) in outputs.iter().enumerate() {
-        let [width, height] = output.window.size;
+        let [width, height] = output.window.drawn;
         println!(
             "monitor {}: {width}x{height}, {} frames in {seconds:.1} s ({:.1} per second), \
              paused {:.1} s",
@@ -363,6 +382,7 @@ fn create_window(
     module: HINSTANCE,
     monitor: RECT,
     display: [u16; 32],
+    scale: NonZeroU32,
 ) -> Result<Window, String> {
     let mut origin = POINT {
         x: monitor.left,
@@ -392,6 +412,7 @@ fn create_window(
     let window = Window {
         hwnd,
         size: [width as u32, height as u32],
+        drawn: scaled([width as u32, height as u32], scale),
         area: monitor,
         display,
     };

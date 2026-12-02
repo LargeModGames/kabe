@@ -4,6 +4,7 @@
 
 use std::ffi::c_void;
 use std::io::{Read, Write};
+use std::num::NonZeroU32;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
@@ -13,8 +14,9 @@ use kabe::pacing::Pacer;
 use kabe::pause::{OnBattery, Paused, Rules};
 use kabe::power;
 use kabe::shader::{Language, Source, Uniforms, wrapped_time};
-use kabe::surface::Target;
+use kabe::surface::{FULL_SCALE, Target, scaled};
 use smithay_client_toolkit::compositor::{CompositorHandler, CompositorState, FrameCallbackData};
+use smithay_client_toolkit::dispatch2::Dispatch2;
 use smithay_client_toolkit::output::{OutputHandler, OutputState};
 use smithay_client_toolkit::presentation_time::{
     PresentTime, PresentationTimeHandler, PresentationTimeState,
@@ -29,6 +31,8 @@ use smithay_client_toolkit::reexports::client::protocol::{
 };
 use smithay_client_toolkit::reexports::client::{Connection, Proxy, QueueHandle, WEnum};
 use smithay_client_toolkit::reexports::protocols::wp::presentation_time::client::wp_presentation_feedback;
+use smithay_client_toolkit::reexports::protocols::wp::viewporter::client::wp_viewport::WpViewport;
+use smithay_client_toolkit::reexports::protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 use smithay_client_toolkit::registry::{ProvidesRegistryState, RegistryState};
 use smithay_client_toolkit::seat::pointer::{
     CursorIcon, PointerEvent, PointerEventKind, PointerHandler, ThemeSpec, ThemedPointer,
@@ -60,9 +64,12 @@ struct Output {
     target: Option<Target>,
     layer: LayerSurface,
     wl_output: wl_output::WlOutput,
-    /// The size in surface units. The buffer has `scale` pixels for each unit.
+    /// The size in surface units. The output has `scale` pixels for each unit.
     size: [u32; 2],
     scale: u32,
+    /// The render scale in percent. Below 100 the viewport maps the picture to the surface.
+    percent: NonZeroU32,
+    viewport: Option<WpViewport>,
     pacer: Pacer,
     /// The compositor is ready for a new frame.
     ready: bool,
@@ -81,9 +88,25 @@ struct Output {
 }
 
 impl Output {
+    /// The size of the picture in pixels.
     fn pixels(&self) -> [u32; 2] {
-        self.size.map(|side| side * self.scale)
+        scaled(self.size.map(|side| side * self.scale), self.percent)
     }
+}
+
+impl Drop for Output {
+    fn drop(&mut self) {
+        if let Some(viewport) = &self.viewport {
+            viewport.destroy();
+        }
+    }
+}
+
+/// The user data of the viewport objects, which send no events.
+struct Silent;
+
+impl<I: Proxy> Dispatch2<I, App> for Silent {
+    fn event(&self, _: &mut App, _: &I, _: I::Event, _: &Connection, _: &QueueHandle<App>) {}
 }
 
 struct App {
@@ -95,6 +118,9 @@ struct App {
     pointer: Option<ThemedPointer>,
     compositor: CompositorState,
     layer_shell: LayerShell,
+    viewporter: Option<WpViewporter>,
+    /// The render scale of the run in percent.
+    scale: NonZeroU32,
     display: NonNull<c_void>,
     instance: wgpu::Instance,
     adapter: wgpu::Adapter,
@@ -221,7 +247,10 @@ impl CompositorHandler for App {
         let factor = factor.max(1);
         output.scale = factor as u32;
         output.stale = true;
-        surface.set_buffer_scale(factor);
+        // With a viewport the buffer scale stays 1: the viewport gives the size.
+        if output.viewport.is_none() {
+            surface.set_buffer_scale(factor);
+        }
         let pixels = output.pixels();
         if let Some(target) = &mut output.target {
             target.resize(pixels);
@@ -291,6 +320,11 @@ impl OutputHandler for App {
         // -1: cover the full output, and do not move for the bars of other clients.
         layer.set_exclusive_zone(-1);
         layer.commit();
+        let viewport = self
+            .viewporter
+            .as_ref()
+            .filter(|_| self.scale < FULL_SCALE)
+            .map(|viewporter| viewporter.get_viewport(layer.wl_surface(), qh, Silent));
         let now = Instant::now();
         self.outputs.push(Output {
             target: None,
@@ -298,6 +332,8 @@ impl OutputHandler for App {
             wl_output,
             size: [1; 2],
             scale: 1,
+            percent: viewport.as_ref().map_or(FULL_SCALE, |_| self.scale),
+            viewport,
             pacer: Pacer::new(self.rules.fps),
             ready: false,
             deadline: now,
@@ -342,6 +378,9 @@ impl LayerShellHandler for App {
         let (width, height) = configure.new_size;
         self.outputs[index].size = [width.max(1), height.max(1)];
         self.outputs[index].stale = true;
+        if let Some(viewport) = &self.outputs[index].viewport {
+            viewport.set_destination(width.max(1) as i32, height.max(1) as i32);
+        }
         let pixels = self.outputs[index].pixels();
         if let Some(target) = &mut self.outputs[index].target {
             target.resize(pixels);
@@ -423,8 +462,11 @@ impl PointerHandler for App {
                 _ => {}
             }
             if let Some(output) = self.output_of(&event.surface) {
-                let scale = output.scale as f32;
-                output.mouse = [event.position.0, event.position.1].map(|unit| unit as f32 * scale);
+                let [size, pixels] = [output.size, output.pixels()].map(|s| s.map(f64::from));
+                output.mouse = [
+                    (event.position.0 * pixels[0] / size[0]) as f32,
+                    (event.position.1 * pixels[1] / size[1]) as f32,
+                ];
             }
         }
     }
@@ -486,7 +528,12 @@ delegate_registry!(App);
 delegate_dispatch2!(App);
 
 /// Draws `source` on each output until `kabe restore` or `end`.
-pub fn run(source: Source<'_>, rules: Rules, end: Option<Instant>) -> Result<(), String> {
+pub fn run(
+    source: Source<'_>,
+    rules: Rules,
+    scale: NonZeroU32,
+    end: Option<Instant>,
+) -> Result<(), String> {
     let path = socket_path()?;
     if UnixStream::connect(&path).is_ok() {
         return Err("a run is active already: `kabe restore` ends it".to_string());
@@ -504,6 +551,10 @@ pub fn run(source: Source<'_>, rules: Rules, end: Option<Instant>) -> Result<(),
     let layer_shell = LayerShell::bind(&globals, &qh)
         .map_err(|_| "the compositor has no wlr-layer-shell protocol")?;
     let shm = Shm::bind(&globals, &qh).map_err(|e| e.to_string())?;
+    let viewporter: Option<WpViewporter> = globals.bind(&qh, 1..=1, Silent).ok();
+    if scale < FULL_SCALE && viewporter.is_none() {
+        eprintln!("kabe: the compositor has no wp_viewporter, so the render scale is not used");
+    }
     let display = NonNull::new(conn.backend().display_ptr().cast::<c_void>())
         .ok_or("the Wayland connection has no display handle")?;
 
@@ -529,6 +580,8 @@ pub fn run(source: Source<'_>, rules: Rules, end: Option<Instant>) -> Result<(),
         pointer: None,
         compositor,
         layer_shell,
+        viewporter,
+        scale,
         display,
         instance,
         adapter,
