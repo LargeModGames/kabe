@@ -7,7 +7,7 @@ const TAU: f32 = 6.2831853;
 
 // The step between shade and sun, as a change of brightness on the screen. On a light theme
 // the sun is the background itself and the shade a smaller step below it.
-const TONE_STEP: f32 = 0.085;
+const TONE_STEP: f32 = 0.1;
 const TONE_STEP_LIGHT: f32 = 0.06;
 
 // The window, measured in the side wall: depth from this wall and height, in picture heights.
@@ -15,6 +15,9 @@ const WINDOW_NEAR: f32 = 0.1;
 const WINDOW_FAR: f32 = 0.62;
 const WINDOW_SILL: f32 = 0.36;
 const WINDOW_TOP: f32 = 1.0;
+
+// The share of the sun that the leaf masses still let through, besides their sun images.
+const LEAF_FLOOR: f32 = 0.2;
 
 // An angle that makes k whole turns in the hour, so the picture at 3600 s is the picture at 0 s.
 fn turn(k: f32) -> f32 {
@@ -57,10 +60,6 @@ fn gnoise(p: vec2<f32>) -> f32 {
     return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
 
-fn plaster(p: vec2<f32>) -> f32 {
-    return 0.6 * vnoise(p) + 0.4 * vnoise(p * 2.37 + vec2<f32>(17.0, 5.0));
-}
-
 fn luma(c: vec3<f32>) -> f32 {
     return dot(c, vec3<f32>(0.299, 0.587, 0.114));
 }
@@ -70,37 +69,48 @@ fn opening(t: f32, c0: f32, c1: f32, w: f32) -> f32 {
     return smoothstep(c0 - w, c0 + w, t) - smoothstep(c1 - w, c1 + w, t);
 }
 
-// How open the tree is at a point of the window: above 0 is sky, below 0 leaves, and the
-// lower the value, the denser the leaves. The tree thickens toward the top and the far side.
-fn openness(t: vec2<f32>) -> f32 {
-    return gnoise(t * 4.5) + 0.06 - 0.34 * (t.y - WINDOW_SILL) - 0.23 * (t.x - WINDOW_NEAR);
+// How deep a point lies inside one oval leaf mass, in window units: below 0 is outside.
+fn mass(t: vec2<f32>, centre: vec2<f32>, radii: vec2<f32>) -> f32 {
+    return (1.0 - length((t - centre) / radii)) * min(radii.x, radii.y);
 }
 
-// Light from the small gaps of one layer of leaves, as the share of light that they let
-// through. Each gap is a pinhole that throws an image of the sun of radius `sun`. A gap
-// smaller than that gives a dim disc of exactly that size with a crisp edge; a wider gap
-// gives a bright pool as wide as the gap, its edge blurred by the sun. Most gaps are small.
-// No image reaches further than `cell` from its own cell, so 3 by 3 cells hold all of them.
+// The three leaf masses of the tree: a large one high on the far side, one below it on the
+// twig and a small one at the top of the near side. Together they shade about a third of
+// the window and leave the near end open.
+fn foliage(t: vec2<f32>) -> f32 {
+    let high = mass(t, vec2<f32>(0.47, 0.92), vec2<f32>(0.12, 0.14));
+    let low = mass(t, vec2<f32>(0.5, 0.59), vec2<f32>(0.09, 0.1));
+    let top = mass(t, vec2<f32>(0.19, 1.0), vec2<f32>(0.08, 0.08));
+    return max(high, max(low, top));
+}
+
+// Light from the gaps of one layer of leaves, as the share of light that they let through.
+// Each gap is a pinhole that throws an image of the sun of radius `sun`. A gap smaller than
+// that gives a dim disc of exactly that size with a crisp edge; a wider gap gives a bright
+// pool as wide as the gap, its edge blurred by the sun. Most gaps are small. A gap sits in
+// the middle half of its cell and no image reaches further than 0.75 cells from it, so the
+// 2 by 2 cells nearest the point hold all the images that reach it.
 fn gap_light(t: vec2<f32>, sun: f32, cell: f32, seed: f32, blur: f32) -> f32 {
     var shade = 1.0;
-    let base = floor(t / cell);
-    for (var j = -1; j <= 1; j++) {
-        for (var i = -1; i <= 1; i++) {
+    let base = floor(t / cell - 0.5);
+    for (var j = 0; j < 2; j++) {
+        for (var i = 0; i < 2; i++) {
             let id = base + vec2<f32>(f32(i), f32(j));
             let rnd = hash23(id + seed);
-            let home = (id + rnd.xy) * cell;
+            let home = (id + 0.25 + 0.5 * rnd.xy) * cell;
             // A gust runs through the tree as a wave, so gaps on one branch move together.
             let gust = dot(home, vec2<f32>(9.0, 5.0)) + seed;
             let centre = home + 0.003 * vec2<f32>(sin(turn(43.0) + gust), cos(turn(43.0) + 1.7 * gust));
-            // Each gap lies at its own depth in the leaves and is open only in a band around
-            // it, so gaps scatter through the shade instead of lining the edge of a mass. The
-            // sway slides leaves over a gap and off again, so a disc fades slowly, never pops.
-            let depth = 0.03 * sin(turn(43.0) + TAU * rnd.x) - openness(home);
-            let open = 1.0 - smoothstep(0.05, 0.11, abs(depth - 0.36 * rnd.y));
-            let gap = 2.0 * sun * rnd.z * rnd.z * rnd.z;
+            // Each gap is open down to its own depth in a mass, and most are near the edge,
+            // so the images crowd into pools along the edges. The gust slides leaves over a
+            // gap and off again, so an image fades slowly, never pops.
+            let depth = foliage(home) + 0.012 * sin(turn(43.0) + gust);
+            let reach = 0.12 * fract(rnd.x + rnd.y);
+            let open = 1.0 - smoothstep(reach - 0.01, reach + 0.01, depth);
+            let gap = 2.0 * sun * rnd.z * rnd.z;
             let radius = max(gap, sun);
             let edge = (0.15 * sun + min(gap, sun)) * blur;
-            let strength = open * mix(0.3, 1.0, smoothstep(0.0, sun, gap));
+            let strength = open * mix(0.4, 1.0, smoothstep(0.0, sun, gap));
             let disc = 1.0 - smoothstep(radius - edge, radius + edge, distance(t, centre));
             shade *= 1.0 - strength * disc;
         }
@@ -131,26 +141,27 @@ fn leaf_light(window: vec2<f32>, blur: f32) -> f32 {
     let t = window - drift;
 
     // A limb and one of its twigs cross the window.
-    let limb_start = vec2<f32>(0.0, 0.14);
-    let limb_dir = normalize(vec2<f32>(1.0, 1.5));
-    let limb = branch(t, limb_start, limb_dir, 1.3, 0.016, blur);
+    let limb = branch(t, vec2<f32>(0.0, 0.14), normalize(vec2<f32>(1.0, 1.5)), 1.3, 0.016, blur);
     let twig = branch(t, vec2<f32>(0.3, 0.59), normalize(vec2<f32>(1.0, -0.05)), 0.4, 0.009, blur);
-    // The inner part of the limb is bare, so sky shows along it.
-    let bare = branch(t, limb_start, limb_dir, 1.3, 0.06, 3.0);
+    let branches = 1.0 - 0.85 * max(limb, twig);
 
-    // Open sky between the masses: a large pool of light. Its lobed edge is as soft as a sun
-    // image of the far leaves is wide.
+    // The leaf masses. Their lobed edge is as soft as a sun image of the far leaves is wide.
     let q = t - sway;
-    let open = openness(q) + 0.18 * bare + 0.3 * gnoise(q * 11.0 + vec2<f32>(3.1, 7.4))
-        + 0.15 * gnoise(q * 25.0 + vec2<f32>(8.2, 1.3));
-    let sky = smoothstep(-0.05 * blur, 0.05 * blur, open);
+    let inside = foliage(q) + 0.08 * gnoise(q * 7.0 + vec2<f32>(3.1, 7.4))
+        + 0.035 * gnoise(q * 17.0 + vec2<f32>(8.2, 1.3));
+    let leaves = smoothstep(-0.03 * blur, 0.015 * blur, inside);
+    if (leaves <= 0.0) {
+        return branches;
+    }
 
-    // Two layers of leaves: the far one throws larger, softer images of the sun. An image
-    // with its edge and sway reaches at most 3.7 suns, so each cell is a little wider.
-    let far = gap_light(t, 0.017, 0.065, 0.0, blur);
-    let near = gap_light(t + 0.5 * sway, 0.008, 0.032, 17.0, blur);
-    let light = 1.0 - (1.0 - sky) * (1.0 - far) * (1.0 - near);
-    return light * (1.0 - 0.85 * max(limb, twig));
+    // Two layers of gaps: the far one throws larger, softer images of the sun. An image with
+    // its edge reaches at most 3.6 suns from its gap and the sway adds 0.003, so each cell is
+    // about 5 suns wide.
+    let far = gap_light(t, 0.016, 0.08, 0.0, blur);
+    let near = gap_light(t + 0.5 * sway, 0.008, 0.042, 17.0, blur);
+    // Some light always passes a mass, so the outline of the window still reads under it.
+    let through = 1.0 - (1.0 - LEAF_FLOOR) * (1.0 - far) * (1.0 - near);
+    return mix(1.0, through, leaves) * branches;
 }
 
 fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
@@ -207,12 +218,17 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
     let crease = exp(-abs(x) / 0.03);
     tone -= 0.1 * side + 0.18 * crease;
 
-    // Plaster: flat grain everywhere, relief where the grazing light falls.
-    let g = frag_coord / max(1.0, res.y / 900.0);
-    let h = plaster(g * 0.62);
-    let relief = h - plaster(g * 0.62 - vec2<f32>(0.9, -0.35));
-    let mottle = vnoise(g * 0.004) - 0.5;
-    tone += 0.11 * (h - 0.5) + 0.05 * mottle + 0.56 * relief * light;
+    // Plaster. A grain cell is a fixed share of the height, so every size shows the same
+    // wall. Cells smaller than a pixel would only be noise, so the grain fades out there.
+    let cell = res.y / 520.0;
+    let grain_gain = smoothstep(0.7, 1.5, cell);
+    let g = frag_coord / cell;
+    let grain = vnoise(g);
+    // Grazing light shows the relief: the side of a grain that faces the window is lit.
+    let relief = grain - vnoise(g - vec2<f32>(0.56, 0.22));
+    tone += grain_gain * (0.15 * (grain - 0.5) + 0.26 * relief * light);
+    // Large, faint unevenness of the wall.
+    tone += 0.035 * (vnoise(g * 0.0065) - 0.5);
 
     // The tone rule: the wall is the background moved toward the foreground by a share of one
     // step. On a dark theme the share grows with the sun, on a light theme with the shade, so
