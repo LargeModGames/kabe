@@ -5,7 +5,6 @@ use std::num::NonZeroU32;
 use std::path::Path;
 
 use eframe::egui::{self, Align, Align2, Color32, Layout, Rect, Sense, Stroke, Ui, pos2, vec2};
-use kabe::command::Command;
 use kabe::manifest::Value;
 use kabe::pause::OnBattery;
 
@@ -25,15 +24,18 @@ const CELLS: [f32; 5] = [0.0, 96.0, 200.0, 320.0, 398.0];
 /// The frame limit of a run that has none in its settings.
 const DEFAULT_FPS: &str = "60";
 
-/// Opens a folder in the file manager of the system.
-fn open(folder: &Path) {
-    let _ = std::fs::create_dir_all(folder);
+/// Opens a folder in the file manager of the system, or a file in the program for it. A
+/// folder that is not there yet is made first.
+fn open(path: &Path) {
+    if path.extension().is_none() {
+        let _ = std::fs::create_dir_all(path);
+    }
     let program = if cfg!(windows) {
         "explorer"
     } else {
         "xdg-open"
     };
-    let _ = std::process::Command::new(program).arg(folder).spawn();
+    let _ = std::process::Command::new(program).arg(path).spawn();
 }
 
 /// A path as the window shows it: with the short name of the folder of the user in front.
@@ -148,19 +150,7 @@ impl App {
             Some((false, _)) => format!("Running, at {limit} frames per second"),
             None => "No run is active".to_string(),
         };
-        row(ui, look, true, &title, |ui| match run {
-            Some((paused, _)) => {
-                let (action, command) = if paused {
-                    ("Resume", Command::Resume)
-                } else {
-                    ("Pause", Command::Pause)
-                };
-                if widgets::button(ui, look, action, false, 0.0).clicked() {
-                    self.link.send(command);
-                }
-            }
-            None => note(ui, look, "kabe run starts one."),
-        });
+        row(ui, look, true, &title, |ui| self.run_buttons(ui, look, 0.0));
         row(ui, look, false, "Frame limit", |ui| {
             if let Some(new) = self.count_field(ui, look, "fps", fps, DEFAULT_FPS) {
                 self.draft.set_fps(None, new);
@@ -340,30 +330,33 @@ impl App {
         }
     }
 
-    /// The folders of the settings file and of the user's own wallpapers.
+    /// The settings file, the folder of the user's own wallpapers, and the log of the run.
     fn file_rows(&mut self, ui: &mut Ui, look: &Look) {
-        let settings = self.file.clone();
-        let wallpapers = self.library.user.clone();
+        let settings = self.file.as_deref().and_then(Path::parent);
+        // What each row shows, and what its button opens.
         let rows = [
             (
                 "Settings file",
-                settings.clone(),
-                settings.as_deref().and_then(Path::parent),
+                self.file.clone(),
+                settings.map(Path::to_path_buf),
+                "Open folder",
             ),
             (
                 "Your own wallpapers",
-                wallpapers.clone(),
-                wallpapers.as_deref(),
+                self.library.user.clone(),
+                self.library.user.clone(),
+                "Open folder",
             ),
+            ("Log of the run", self.log.clone(), self.log.clone(), "Open"),
         ];
-        for (place, (label, path, folder)) in rows.into_iter().enumerate() {
+        for (place, (label, path, target, action)) in rows.into_iter().enumerate() {
             row(ui, look, place == 0, label, |ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let Some((path, folder)) = path.zip(folder) else {
+                    let Some((path, target)) = path.zip(target) else {
                         return note(ui, look, "this system names no folder for it");
                     };
-                    if widgets::button(ui, look, "Open folder", false, 0.0).clicked() {
-                        open(folder);
+                    if widgets::button(ui, look, action, false, 0.0).clicked() {
+                        open(&target);
                     }
                     let text = egui::RichText::new(short(&path));
                     let text = text.font(mono(12.5)).color(look.dim);

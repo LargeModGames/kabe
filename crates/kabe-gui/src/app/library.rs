@@ -2,7 +2,6 @@
 //! wallpaper that the chosen display draws.
 
 use eframe::egui::{self, Align, Color32, Layout, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
-use kabe::command::Command;
 use kabe::manifest::Value;
 use kabe::wallpaper::Wallpaper;
 
@@ -456,35 +455,32 @@ impl App {
         picked.or(typed)
     }
 
-    /// The state of the run, and the button that holds it.
+    /// The state of the run, and the buttons that start, hold and end it.
     fn run_part(&mut self, ui: &mut Ui, look: &Look) {
         ui.spacing_mut().item_spacing.y = 2.0;
-        let Some(state) = &self.link.state else {
-            widgets::text(ui, "No run is active", strong(TEXT), look.fg);
-            widgets::text(ui, "kabe run starts one.", plain(12.5), look.dim);
-            return;
-        };
-        let chosen = |m: &&kabe::command::Monitor| Some(&m.name) == self.target.as_ref();
-        let monitor = state
-            .monitors
-            .iter()
-            .find(chosen)
-            .or(state.monitors.first());
-        let (title, action, command) = if state.paused {
-            ("Paused", "Resume", Command::Resume)
-        } else {
-            ("Running", "Pause", Command::Pause)
-        };
-        widgets::text(ui, title, strong(TEXT), look.fg);
-        if let Some(monitor) = monitor {
-            let limit = format!("{} frames per second", monitor.fps);
-            widgets::text(ui, &limit, plain(12.5), look.dim);
+        let width = ui.available_width();
+        match &self.link.state {
+            Some(state) => {
+                let chosen = |m: &&kabe::command::Monitor| Some(&m.name) == self.target.as_ref();
+                let monitors = &state.monitors;
+                let monitor = monitors.iter().find(chosen).or(monitors.first());
+                let title = if state.paused { "Paused" } else { "Running" };
+                widgets::text(ui, title, strong(TEXT), look.fg);
+                let limit = monitor.map(|monitor| format!("{} frames per second", monitor.fps));
+                widgets::text(ui, &limit.unwrap_or_default(), plain(12.5), look.dim);
+            }
+            None => {
+                widgets::text(ui, "No run is active", strong(TEXT), look.fg);
+                widgets::text(
+                    ui,
+                    "The desktop has no wallpaper of kabe.",
+                    plain(12.5),
+                    look.dim,
+                );
+            }
         }
         ui.add_space(10.0);
-        let width = ui.available_width();
-        if widgets::button(ui, look, action, false, width).clicked() {
-            self.link.send(command);
-        }
+        self.run_buttons(ui, look, width);
     }
 }
 

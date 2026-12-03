@@ -19,6 +19,7 @@ use crate::catalog::{self, Entry, Source};
 use crate::draft::Draft;
 use crate::link::{self, Link};
 use crate::look::Look;
+use crate::runner;
 use crate::stage::{Stage, Stills};
 use crate::widgets;
 
@@ -97,6 +98,10 @@ pub struct App {
     apply_at: Option<Instant>,
     /// What last went wrong, for the bottom line.
     note: Option<String>,
+    /// The log file of a run that the window starts.
+    log: Option<PathBuf>,
+    /// The run that the window started, while it is not known how it went.
+    runner: Option<std::process::Child>,
     /// The window ends.
     done: bool,
     #[cfg(debug_assertions)]
@@ -184,6 +189,8 @@ impl App {
             editing: None,
             apply_at: None,
             note: None,
+            log: runner::log_path(|name| std::env::var_os(name)),
+            runner: None,
             done: false,
             #[cfg(debug_assertions)]
             test: test::Test::from_env(),
@@ -351,8 +358,89 @@ impl App {
         self.apply_at = Some(Instant::now() + SETTLE);
     }
 
+    /// Writes the draft as the settings file.
+    fn write(&mut self) -> Result<(), String> {
+        if let Some(reason) = &self.locked {
+            return Err(reason.clone());
+        }
+        let file = self.file.as_ref();
+        let file = file.ok_or("this system names no folder for the settings file")?;
+        let (draft, text) = (draft_path(file), self.draft.text());
+        // The draft takes the place of the file in one step.
+        let folder = file.parent().map_or(Ok(()), std::fs::create_dir_all);
+        folder
+            .and_then(|()| std::fs::write(&draft, &text))
+            .and_then(|()| std::fs::rename(&draft, file))
+            .map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+        self.saved = text;
+        Ok(())
+    }
+
+    /// Starts a run. A run needs a main wallpaper in its settings file, so when the file
+    /// has none, the choice of the window is kept now.
+    fn start(&mut self) {
+        let saved = kabe::settings::parse(&self.saved).ok();
+        if saved.is_none_or(|saved| saved.shader.is_none()) {
+            if self.draft.settings().shader.is_none() {
+                self.note = Some("Click a wallpaper first: a run needs one.".to_string());
+                return;
+            }
+            if let Err(error) = self.write() {
+                self.note = Some(error);
+                return;
+            }
+        }
+        let started = match &self.log {
+            Some(log) => runner::start(log),
+            None => Err("this system names no folder for the log of the run".to_string()),
+        };
+        match started {
+            Ok(run) => {
+                self.runner = Some(run);
+                self.note = None;
+            }
+            Err(error) => self.note = Some(error),
+        }
+    }
+
+    /// The buttons that start, hold and end the run. `width` is the least width of the
+    /// row of them.
+    fn run_buttons(&mut self, ui: &mut Ui, look: &Look, width: f32) {
+        let paused = self.link.state.as_ref().map(|state| state.paused);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let Some(paused) = paused else {
+                if widgets::button(ui, look, "Start", false, width).clicked() {
+                    self.start();
+                }
+                return;
+            };
+            let each = ((width - 8.0) / 2.0).max(0.0);
+            let (action, command) = if paused {
+                ("Resume", Command::Resume)
+            } else {
+                ("Pause", Command::Pause)
+            };
+            if widgets::button(ui, look, action, false, each).clicked() {
+                self.link.send(command);
+            }
+            if widgets::button(ui, look, "Stop", false, each).clicked() {
+                self.link.send(Command::Stop);
+            }
+        });
+    }
+
     /// Takes in what the run answered.
     fn listen(&mut self) {
+        // A run that the window started and that ended with an error says why in its log.
+        let ended = self.runner.as_mut().and_then(|run| run.try_wait().ok()?);
+        if let Some(status) = ended {
+            self.runner = None;
+            if !status.success() {
+                let why = self.log.as_deref().and_then(runner::last_line);
+                self.note = Some(why.unwrap_or("the run ended with an error".to_string()));
+            }
+        }
         let had_run = self.link.state.is_some();
         let (answers, new) = self.link.answers();
         for (command, done) in answers {
@@ -380,22 +468,13 @@ impl App {
         if std::mem::replace(&mut self.done, true) {
             return;
         }
-        let text = self.draft.text();
-        let write = keep && self.locked.is_none() && text != self.saved;
-        if let Some(file) = &self.file {
-            let draft = draft_path(file);
-            if write {
-                // The draft takes the place of the file in one step.
-                let folder = file.parent().map_or(Ok(()), std::fs::create_dir_all);
-                let moved = folder
-                    .and_then(|()| std::fs::write(&draft, &text))
-                    .and_then(|()| std::fs::rename(&draft, file));
-                if let Err(error) = moved {
-                    eprintln!("kabe-gui: cannot write {}: {error}", file.display());
-                }
-            } else {
-                let _ = std::fs::remove_file(draft);
+        let write = keep && self.locked.is_none() && self.draft.text() != self.saved;
+        if write {
+            if let Err(error) = self.write() {
+                eprintln!("kabe-gui: {error}");
             }
+        } else if let Some(file) = &self.file {
+            let _ = std::fs::remove_file(draft_path(file));
         }
         if self.sent || write {
             // The window ends now, so this waits for the run.
@@ -424,11 +503,11 @@ impl App {
             pos2(rect.left() + 28.0, rect.top()),
             pos2(rect.right() - 26.0, rect.bottom()),
         );
+        let ctx = ui.ctx().clone();
         let layout = Layout::right_to_left(Align::Center);
         let builder = UiBuilder::new().max_rect(inner).layout(layout);
         ui.scope_builder(builder, |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            let ctx = ui.ctx().clone();
             if widgets::button(ui, look, "Cancel", false, 110.0).clicked() {
                 self.finish(&ctx, false);
             }
@@ -485,6 +564,10 @@ impl eframe::App for App {
             Some(at) if at <= now => self.apply(),
             Some(at) => ctx.request_repaint_after(at - now),
             None => {}
+        }
+        // The window looks again soon for a run that it started and that does not answer yet.
+        if self.runner.is_some() && self.link.state.is_none() {
+            ctx.request_repaint_after(Duration::from_millis(200));
         }
     }
 

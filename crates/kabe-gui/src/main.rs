@@ -8,6 +8,7 @@ mod catalog;
 mod draft;
 mod link;
 mod look;
+mod runner;
 mod stage;
 mod widgets;
 
