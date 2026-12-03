@@ -21,6 +21,10 @@ const ROW: f32 = 46.0;
 /// Where the cells of the monitor table start, from the left of the panel.
 const CELLS: [f32; 5] = [0.0, 96.0, 200.0, 320.0, 398.0];
 
+/// The narrowest column of panels: two columns need this much room each, or the panels
+/// stand in one column.
+const COLUMN: f32 = 680.0;
+
 /// The frame limit of a run that has none in its settings.
 const DEFAULT_FPS: &str = "60";
 
@@ -119,19 +123,38 @@ impl App {
             pos2(body.left() + 24.0, top.bottom() + 14.0),
             pos2(body.right() - 24.0, body.bottom()),
         );
-        let width = (work.width() - 14.0) / 2.0;
-        let left = rect_at(work.left(), work.top(), width, work.height());
-        let right = rect_at(left.right() + 14.0, work.top(), width, work.height());
-        region(ui, left, Layout::top_down(Align::Min), |ui| {
-            ui.spacing_mut().item_spacing.y = 14.0;
-            panel(ui, look, "The run", |ui| self.run_rows(ui, look));
-            panel(ui, look, "Colours", |ui| self.colour_rows(ui, look));
+        let wide = work.width() >= 2.0 * COLUMN + 14.0;
+        region(ui, work, Layout::top_down(Align::Min), |ui| {
+            egui::ScrollArea::vertical()
+                .auto_shrink(false)
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing = vec2(14.0, 14.0);
+                    if wide {
+                        ui.columns(2, |columns| {
+                            let [left, right] = columns else { return };
+                            self.run_panels(left, look);
+                            self.monitor_panels(right, look);
+                        });
+                    } else {
+                        self.run_panels(ui, look);
+                        self.monitor_panels(ui, look);
+                    }
+                });
         });
-        region(ui, right, Layout::top_down(Align::Min), |ui| {
-            ui.spacing_mut().item_spacing.y = 14.0;
-            panel(ui, look, "Monitors", |ui| self.monitor_rows(ui, look));
-            panel(ui, look, "Files", |ui| self.file_rows(ui, look));
-        });
+    }
+
+    /// The panels of the run and of the colours.
+    fn run_panels(&mut self, ui: &mut Ui, look: &Look) {
+        ui.spacing_mut().item_spacing.y = 14.0;
+        panel(ui, look, "The run", |ui| self.run_rows(ui, look));
+        panel(ui, look, "Colours", |ui| self.colour_rows(ui, look));
+    }
+
+    /// The panels of the monitors and of the files.
+    fn monitor_panels(&mut self, ui: &mut Ui, look: &Look) {
+        ui.spacing_mut().item_spacing.y = 14.0;
+        panel(ui, look, "Monitors", |ui| self.monitor_rows(ui, look));
+        panel(ui, look, "Files", |ui| self.file_rows(ui, look));
     }
 
     /// The state of the run, its frame limit, its render scale and its pause rules.
@@ -267,13 +290,12 @@ impl App {
                     return;
                 }
                 // The strip of the three, as on the page of a wallpaper.
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let (strip, _) = ui.allocate_exact_size(vec2(110.0, 12.0), Sense::hover());
-                    for (place, (_, _, colour)) in palette.into_iter().enumerate() {
-                        let left = strip.left() + 38.0 * place as f32;
-                        widgets::swatch(ui, look, rect_at(left, strip.top(), 34.0, 12.0), colour);
-                    }
-                });
+                ui.add_space(14.0);
+                let (strip, _) = ui.allocate_exact_size(vec2(110.0, 12.0), Sense::hover());
+                for (place, (_, _, colour)) in palette.into_iter().enumerate() {
+                    let left = strip.left() + 38.0 * place as f32;
+                    widgets::swatch(ui, look, rect_at(left, strip.top(), 34.0, 12.0), colour);
+                }
             });
         }
     }
