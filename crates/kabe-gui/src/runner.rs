@@ -24,7 +24,7 @@ pub fn log_path(var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
 }
 
 /// The renderer: the program `kabe` in the folder of this program.
-fn renderer() -> Result<PathBuf, String> {
+pub fn renderer() -> Result<PathBuf, String> {
     let here = std::env::current_exe().map_err(|e| format!("cannot find this program: {e}"))?;
     let name = format!("kabe{}", std::env::consts::EXE_SUFFIX);
     let renderer = here.with_file_name(name);

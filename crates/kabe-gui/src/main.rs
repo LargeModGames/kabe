@@ -7,6 +7,7 @@ mod app;
 mod catalog;
 mod draft;
 mod link;
+mod login;
 mod look;
 mod runner;
 mod stage;
@@ -15,6 +16,16 @@ mod widgets;
 use eframe::{egui, egui_wgpu, wgpu};
 
 fn main() -> eframe::Result {
+    // The entry of the start at login: a run with no console window, and no window of kabe.
+    if std::env::args().nth(1).as_deref() == Some("--start") {
+        let log = runner::log_path(|name| std::env::var_os(name));
+        let started = log.ok_or_else(|| "the system names no folder for the log".to_string());
+        if let Err(error) = started.and_then(|log| runner::start(&log)) {
+            eprintln!("kabe-gui: {error}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     let mut setup = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
     // The graphics API of the renderer on this platform.
     setup.instance_descriptor.backends = if cfg!(windows) {

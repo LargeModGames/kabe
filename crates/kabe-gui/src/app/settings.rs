@@ -40,16 +40,18 @@ fn open(path: &Path) {
 
 /// A path as the window shows it: with the short name of the folder of the user in front.
 fn short(path: &Path) -> String {
-    let (variable, name) = if cfg!(windows) {
-        ("APPDATA", "%APPDATA%")
+    let folders: &[(&str, &str)] = if cfg!(windows) {
+        &[("APPDATA", "%APPDATA%"), ("LOCALAPPDATA", "%LOCALAPPDATA%")]
     } else {
-        ("HOME", "~")
+        &[("HOME", "~")]
     };
-    let folder = std::env::var_os(variable).filter(|folder| !folder.is_empty());
-    match folder.and_then(|folder| path.strip_prefix(folder).ok()) {
-        Some(rest) => Path::new(name).join(rest).display().to_string(),
-        None => path.display().to_string(),
+    for (variable, name) in folders {
+        let folder = std::env::var_os(variable).filter(|folder| !folder.is_empty());
+        if let Some(rest) = folder.and_then(|folder| path.strip_prefix(folder).ok()) {
+            return Path::new(name).join(rest).display().to_string();
+        }
     }
+    path.display().to_string()
 }
 
 /// A panel: a round frame one step lighter than the ground, with a small title.
@@ -213,6 +215,26 @@ impl App {
                 self.changed();
             }
         });
+        self.login_row(ui, look);
+    }
+
+    /// The switch for the start at login. It takes effect at OK, like the settings.
+    fn login_row(&mut self, ui: &mut Ui, look: &Look) {
+        row(ui, look, false, "Start kabe at login", |ui| {
+            widgets::switch(ui, look, &mut self.login, "Start kabe at login");
+            note(ui, look, if self.login { "On" } else { "Off" });
+        });
+        // A session with no autostart folder needs the command in its own settings.
+        #[cfg(not(windows))]
+        if let Ok(command) = crate::login::command() {
+            note(
+                ui,
+                look,
+                "A session that starts no autostart files needs this line in its settings:",
+            );
+            widgets::text(ui, &format!("exec-once = {command}"), mono(12.0), look.dim);
+            ui.add_space(8.0);
+        }
     }
 
     /// The palette: one colour of each name for each wallpaper that reads it.

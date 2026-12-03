@@ -19,6 +19,7 @@ use kabe::wallpaper::Wallpaper;
 use crate::catalog::{self, Entry, Source};
 use crate::draft::Draft;
 use crate::link::{self, Link};
+use crate::login;
 use crate::look::Look;
 use crate::runner;
 use crate::stage::{Stage, Stills};
@@ -103,6 +104,9 @@ pub struct App {
     log: Option<PathBuf>,
     /// The run that the window started, while it is not known how it went.
     runner: Option<std::process::Child>,
+    /// kabe starts at login: as the switch says, and as the system had it at the start.
+    login: bool,
+    login_was: bool,
     /// The file dialog of "Add wallpaper", while it is open.
     adding: Option<mpsc::Receiver<Option<PathBuf>>>,
     /// The window ends.
@@ -194,11 +198,15 @@ impl App {
             note: None,
             log: runner::log_path(|name| std::env::var_os(name)),
             runner: None,
+            login: false,
+            login_was: false,
             adding: None,
             done: false,
             #[cfg(debug_assertions)]
             test: test::Test::from_env(),
         };
+        app.login = login::enabled();
+        app.login_was = app.login;
         app.refresh();
         app.restage();
         Ok(app)
@@ -526,6 +534,12 @@ impl App {
             }
         } else if let Some(file) = &self.file {
             let _ = std::fs::remove_file(draft_path(file));
+        }
+        if keep
+            && self.login != self.login_was
+            && let Err(error) = login::set(self.login)
+        {
+            eprintln!("kabe-gui: {error}");
         }
         if self.sent || write {
             // The window ends now, so this waits for the run.
