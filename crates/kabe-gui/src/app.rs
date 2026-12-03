@@ -8,6 +8,7 @@ mod test;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align, Layout, Rect, Stroke, Ui, UiBuilder, pos2, vec2};
@@ -102,6 +103,8 @@ pub struct App {
     log: Option<PathBuf>,
     /// The run that the window started, while it is not known how it went.
     runner: Option<std::process::Child>,
+    /// The file dialog of "Add wallpaper", while it is open.
+    adding: Option<mpsc::Receiver<Option<PathBuf>>>,
     /// The window ends.
     done: bool,
     #[cfg(debug_assertions)]
@@ -191,6 +194,7 @@ impl App {
             note: None,
             log: runner::log_path(|name| std::env::var_os(name)),
             runner: None,
+            adding: None,
             done: false,
             #[cfg(debug_assertions)]
             test: test::Test::from_env(),
@@ -430,8 +434,55 @@ impl App {
         });
     }
 
+    /// Opens the file dialog for a new wallpaper. The window goes on while it is open.
+    fn pick(&mut self, ctx: &egui::Context) {
+        // A check script names the file, and no dialog opens.
+        #[cfg(debug_assertions)]
+        if let Some(file) = std::env::var_os("KABE_GUI_TEST_ADD").filter(|file| !file.is_empty()) {
+            return self.add(&PathBuf::from(file));
+        }
+        let (sender, receiver) = mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let dialog = rfd::FileDialog::new()
+                .set_title("Add a wallpaper")
+                .add_filter("Wallpapers", &["wgsl", "glsl", "frag", "toml"]);
+            let _ = sender.send(dialog.pick_file());
+            ctx.request_repaint();
+        });
+        self.adding = Some(receiver);
+    }
+
+    /// Adds a shader file or a wallpaper folder to the library of the user.
+    fn add(&mut self, file: &Path) {
+        let added = match &self.library.user {
+            Some(user) => catalog::add(user, file),
+            None => Err("this system names no folder for your wallpapers".to_string()),
+        };
+        match added {
+            Ok(name) => {
+                self.entries = catalog::scan(&self.library);
+                self.source = Some(Source::Mine);
+                self.search.clear();
+                self.refresh();
+                self.restage();
+                self.note = Some(format!("{name} is in your library now."));
+            }
+            Err(error) => {
+                self.note = Some(error.lines().next().unwrap_or_default().to_string());
+            }
+        }
+    }
+
     /// Takes in what the run answered.
     fn listen(&mut self) {
+        let picked = self.adding.as_ref().map(mpsc::Receiver::try_recv);
+        if let Some(picked) = picked.filter(|picked| *picked != Err(mpsc::TryRecvError::Empty)) {
+            self.adding = None;
+            if let Ok(Some(file)) = picked {
+                self.add(&file);
+            }
+        }
         // A run that the window started and that ended with an error says why in its log.
         let ended = self.runner.as_mut().and_then(|run| run.try_wait().ok()?);
         if let Some(status) = ended {
@@ -504,6 +555,17 @@ impl App {
             pos2(rect.right() - 26.0, rect.bottom()),
         );
         let ctx = ui.ctx().clone();
+        // The place where Wallpaper Engine has "Open Wallpaper".
+        let mut inner = inner;
+        if self.screen == Screen::Library {
+            region(ui, inner, Layout::left_to_right(Align::Center), |ui| {
+                let add = widgets::button(ui, look, "Add wallpaper", false, 0.0);
+                if add.clicked() && self.adding.is_none() {
+                    self.pick(&ctx);
+                }
+                inner.min.x = add.rect.right() + 16.0;
+            });
+        }
         let layout = Layout::right_to_left(Align::Center);
         let builder = UiBuilder::new().max_rect(inner).layout(layout);
         ui.scope_builder(builder, |ui| {

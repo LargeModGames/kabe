@@ -1,11 +1,14 @@
 //! The wallpapers of the library, as the window lists them.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use kabe::library::Library;
 use kabe::manifest::{self, Manifest};
+use kabe::settings::Values;
+use kabe::shader::Language;
+use kabe::wallpaper::Wallpaper;
 
 /// Where a wallpaper of the library is from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,9 +75,118 @@ pub fn scan(library: &Library) -> Vec<Entry> {
     entries.into_values().collect()
 }
 
+/// Adds a wallpaper to `user`, the wallpaper folder of the user. `source` is a shader file,
+/// or the manifest of a wallpaper folder. The result is the name of the new wallpaper.
+pub fn add(user: &Path, source: &Path) -> Result<String, String> {
+    let manifest = source
+        .file_name()
+        .is_some_and(|name| name == manifest::FILE);
+    if !manifest && Language::from_path(source).is_none() {
+        return Err(format!(
+            "choose a shader file (.wgsl, .glsl, .frag) or the file {} of a wallpaper folder",
+            manifest::FILE
+        ));
+    }
+    // An error of the wallpaper shows before a file is copied.
+    Wallpaper::load(source.to_path_buf(), &Values::default())?;
+    let folder = source.parent().unwrap_or(Path::new(""));
+    let name = if manifest {
+        folder.file_name()
+    } else {
+        source.file_stem()
+    };
+    let name = name.and_then(|name| name.to_str());
+    let name = name.ok_or("the name of this wallpaper cannot be a folder name")?;
+    let target = user.join(name);
+    if target.exists() {
+        return Err(format!("your library has a wallpaper {name} already"));
+    }
+    let copy = || {
+        std::fs::create_dir_all(&target)?;
+        if !manifest {
+            let file = source.file_name().unwrap_or_default();
+            std::fs::copy(source, target.join(file))?;
+            let mut text = toml_edit::DocumentMut::new();
+            text["name"] = toml_edit::value(name);
+            text["shader"] = toml_edit::value(file.to_string_lossy().as_ref());
+            return std::fs::write(target.join(manifest::FILE), text.to_string());
+        }
+        // The files of the folder, and no folder in it.
+        for file in std::fs::read_dir(folder)? {
+            let file = file?.path();
+            if let Some(name) = file.file_name().filter(|_| file.is_file()) {
+                std::fs::copy(&file, target.join(name))?;
+            }
+        }
+        Ok(())
+    };
+    let copied = copy().map_err(|e| format!("cannot copy to {}: {e}", target.display()));
+    // A wallpaper whose shader is not in its folder does not work as a copy.
+    let works = copied.and_then(|()| Wallpaper::load(target.clone(), &Values::default()));
+    if let Err(error) = works {
+        let _ = std::fs::remove_dir_all(&target);
+        return Err(error);
+    }
+    Ok(name.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const SHADER: &str =
+        "fn main_image(p: vec2<f32>) -> vec4<f32> {\n    return vec4<f32>(0.0);\n}\n";
+
+    #[test]
+    fn a_shader_file_or_a_wallpaper_folder_is_added_to_the_library_of_the_user() {
+        let root = std::env::temp_dir().join(format!("kabe-add-{}", std::process::id()));
+        let user = root.join("user");
+        let from = root.join("from/rain drops");
+        std::fs::create_dir_all(from.join("deep")).unwrap();
+        std::fs::write(from.join("rain.wgsl"), SHADER).unwrap();
+        std::fs::write(from.join("bad.wgsl"), "fn nope() {}").unwrap();
+        std::fs::write(from.join("notes.txt"), "").unwrap();
+        std::fs::write(from.join("deep/more.txt"), "").unwrap();
+        std::fs::write(
+            from.join(manifest::FILE),
+            "name = \"Weather: Rain\"\nshader = \"rain.wgsl\"\n",
+        )
+        .unwrap();
+
+        let file = add(&user, &from.join("rain.wgsl"));
+        let folder = add(&user, &from.join(manifest::FILE));
+        let twice = add(&user, &from.join("rain.wgsl"));
+        let bad = add(&user, &from.join("bad.wgsl"));
+        let text = add(&user, &from.join("notes.txt"));
+        let library = Library {
+            user: Some(user.clone()),
+            shipped: None,
+        };
+        let entries = scan(&library);
+        let copied = user.join("rain drops/notes.txt").is_file();
+        let deep = user.join("rain drops/deep").exists();
+        let _ = std::fs::remove_dir_all(&root);
+
+        assert_eq!(file.as_deref(), Ok("rain"));
+        assert_eq!(folder.as_deref(), Ok("rain drops"));
+        assert!(twice.unwrap_err().contains("already"));
+        assert!(bad.is_err() && text.unwrap_err().starts_with("choose a shader file"));
+        let short: Vec<_> = entries
+            .iter()
+            .map(|entry| {
+                (
+                    entry.name.as_str(),
+                    entry.series.as_str(),
+                    entry.title.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            short,
+            [("rain", "", "rain"), ("rain drops", "Weather", "Rain")]
+        );
+        assert!(copied && !deep);
+    }
 
     #[test]
     fn the_library_is_listed_by_name_and_the_user_folder_wins() {
