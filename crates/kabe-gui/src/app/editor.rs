@@ -5,7 +5,8 @@ mod code;
 mod dock;
 mod sheets;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
@@ -19,6 +20,7 @@ use super::{App, Screen, pixels, rect_at, region};
 use crate::catalog::{self, Source};
 use crate::edit::{self, Layer, Session, TEMPLATES, Template};
 use crate::look::Look;
+use crate::pack;
 use crate::widgets::{self, Mark, TEXT, mono, plain, strong};
 
 /// The time between two looks at the working folder for a change of another program.
@@ -59,6 +61,8 @@ pub(super) struct Editor {
     drag: Option<(Layer, Vec2)>,
     /// When the working folder is looked at next.
     watch_at: Instant,
+    /// The file dialog for a package while it is open, and if it is the one of Export.
+    dialog: Option<(bool, mpsc::Receiver<Option<PathBuf>>)>,
 }
 
 impl Editor {
@@ -71,6 +75,7 @@ impl Editor {
             chosen: Layer::Shader,
             drag: None,
             watch_at: Instant::now(),
+            dialog: None,
         }
     }
 }
@@ -153,6 +158,82 @@ impl App {
                 self.apply();
             }
             Err(error) => self.note = Some(first(&error)),
+        }
+    }
+
+    /// Unpacks a package into the library of the user and opens its wallpaper.
+    pub(super) fn import(&mut self, package: &Path) {
+        let home = match &self.library.user {
+            Some(user) => pack::import(package, user),
+            None => Err("this system names no folder for your wallpapers".to_string()),
+        };
+        self.open_home(home);
+    }
+
+    /// Writes the wallpaper that is open, as the window shows it, as a package.
+    fn export(&mut self, target: &Path) {
+        let mut target = target.to_path_buf();
+        if target.extension().is_none() {
+            target.set_extension(pack::ENDING);
+        }
+        let Some(session) = &mut self.editor.session else {
+            return;
+        };
+        let written = session
+            .flush()
+            .and_then(|_| pack::export(session.work(), &target));
+        self.note = Some(match written {
+            Ok(()) => format!("The package is {}.", target.display()),
+            Err(error) => first(&error),
+        });
+    }
+
+    /// Opens the file dialog for a package: the one that saves for Export, or the one that
+    /// opens. The window goes on while it is open.
+    fn pick_package(&mut self, ctx: &egui::Context, export: bool) {
+        if self.editor.dialog.is_some() {
+            return;
+        }
+        let (sender, receiver) = mpsc::channel();
+        self.editor.dialog = Some((export, receiver));
+        // A check script names the file, and no dialog opens.
+        #[cfg(debug_assertions)]
+        if let Some(file) = std::env::var_os("KABE_GUI_TEST_PACK").filter(|file| !file.is_empty()) {
+            let _ = sender.send(Some(PathBuf::from(file)));
+            return;
+        }
+        let session = self.editor.session.as_ref();
+        let name = session.map_or(String::new(), |session| session.name().to_string());
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let dialog = rfd::FileDialog::new().add_filter("kabe wallpapers", &[pack::ENDING]);
+            let picked = if export {
+                dialog
+                    .set_title("Export the wallpaper")
+                    .set_file_name(format!("{name}.{}", pack::ENDING))
+                    .save_file()
+            } else {
+                dialog.set_title("Open a wallpaper").pick_file()
+            };
+            let _ = sender.send(picked);
+            ctx.request_repaint();
+        });
+    }
+
+    /// Takes in the file that the dialog for a package gave.
+    pub(super) fn package_answer(&mut self) {
+        let Some((export, receiver)) = &self.editor.dialog else {
+            return;
+        };
+        let (export, picked) = (*export, receiver.try_recv());
+        if picked == Err(mpsc::TryRecvError::Empty) {
+            return;
+        }
+        self.editor.dialog = None;
+        match picked {
+            Ok(Some(file)) if export => self.export(&file),
+            Ok(Some(file)) => self.import(&file),
+            _ => {}
         }
     }
 
@@ -245,6 +326,13 @@ impl App {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 let Some(name) = name else { return };
+                let ctx = ui.ctx().clone();
+                if widgets::button(ui, look, "Export", false, 0.0).clicked() {
+                    self.pick_package(&ctx, true);
+                }
+                if widgets::button(ui, look, "Open", false, 0.0).clicked() {
+                    self.pick_package(&ctx, false);
+                }
                 if widgets::button(ui, look, "New", false, 0.0).clicked() {
                     self.close_session();
                     self.apply();
@@ -608,6 +696,14 @@ impl App {
         let mut picked = None;
         // A still is costly, so one frame draws one at most.
         let mut budget = true;
+        let foot = Rect::from_min_max(pos2(inner.left(), inner.bottom() - 32.0), inner.max);
+        let inner = Rect::from_min_max(inner.min, pos2(inner.right(), foot.top() - 10.0));
+        let ctx = ui.ctx().clone();
+        region(ui, foot, Layout::left_to_right(Align::Center), |ui| {
+            if widgets::button(ui, look, "Open a .kabe file", false, 0.0).clicked() {
+                self.pick_package(&ctx, false);
+            }
+        });
         region(ui, inner, Layout::top_down(Align::Min), |ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
             widgets::text(ui, "Your wallpapers", strong(TEXT), look.fg);

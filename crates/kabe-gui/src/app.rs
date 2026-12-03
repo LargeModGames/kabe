@@ -150,7 +150,7 @@ fn same(a: &Path, b: &Path) -> bool {
 
 impl App {
     /// Reads the library and the settings of the user, and starts the link to the run.
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Result<Self, String> {
+    pub fn new(cc: &eframe::CreationContext<'_>, package: Option<PathBuf>) -> Result<Self, String> {
         let render = cc.wgpu_render_state.clone();
         let render = render.ok_or("the window has no graphics device")?;
         crate::look::install(&cc.egui_ctx);
@@ -215,6 +215,10 @@ impl App {
         app.login_was = app.login;
         app.refresh();
         app.restage();
+        if let Some(package) = package {
+            app.screen = Screen::Editor;
+            app.import(&package);
+        }
         Ok(app)
     }
 
@@ -538,6 +542,7 @@ impl App {
                 self.add(&file);
             }
         }
+        self.package_answer();
         // A run that the window started and that ended with an error says why in its log.
         let ended = self.runner.as_mut().and_then(|run| run.try_wait().ok()?);
         if let Some(status) = ended {

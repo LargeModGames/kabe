@@ -10,6 +10,7 @@ mod edit;
 mod link;
 mod login;
 mod look;
+mod pack;
 mod runner;
 mod stage;
 mod widgets;
@@ -52,8 +53,16 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "kabe",
         options,
-        Box::new(|cc| Ok(Box::new(app::App::new(cc)?))),
+        Box::new(|cc| Ok(Box::new(app::App::new(cc, package())?))),
     )
+}
+
+/// The package that the window opens at its start: `kabe-gui FILE.kabe`, as a double click
+/// on a package starts it.
+fn package() -> Option<std::path::PathBuf> {
+    let file = std::path::PathBuf::from(std::env::args_os().nth(1)?);
+    let ending = file.extension()?;
+    ending.eq_ignore_ascii_case(pack::ENDING).then_some(file)
 }
 
 /// The size of the window that a check script asks for: `KABE_GUI_TEST_SIZE=1440x900`.
