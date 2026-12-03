@@ -59,9 +59,10 @@ impl Target {
         self.renderer.set_shader(source)
     }
 
-    /// Sets the part of the picture that no bar of the system covers.
-    pub fn set_area(&mut self, area: Area) {
-        self.renderer.set_area(area);
+    /// Sets the part of the picture that no bar of the system covers. The answer says if it
+    /// changed.
+    pub fn set_area(&mut self, area: Area) -> bool {
+        self.renderer.set_area(area)
     }
 
     /// Changes the size of the surface to `size` in pixels.

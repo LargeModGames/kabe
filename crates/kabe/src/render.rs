@@ -255,9 +255,12 @@ impl Renderer {
     }
 
     /// Sets the part of the picture that no bar of the system covers. Text, pictures and
-    /// `kabe.area` count in it.
-    pub fn set_area(&mut self, area: Area) {
+    /// `kabe.area` count in it. The answer says if it changed, so that the frame is drawn
+    /// again.
+    pub fn set_area(&mut self, area: Area) -> bool {
+        let changed = self.area != area;
         self.area = area;
+        changed
     }
 
     /// Returns the texture format this renderer was created for.

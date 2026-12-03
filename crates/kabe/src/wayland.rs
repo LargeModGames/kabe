@@ -286,7 +286,8 @@ impl App {
                 let inset = edges.map_or([0.0; 4], |(_, edges)| *edges);
                 let free = Area::inside(output.size.map(|side| side as f32), inset);
                 if let Some(target) = &mut output.target {
-                    target.set_area(free);
+                    // A paused output draws once more with the new area.
+                    output.stale |= target.set_area(free);
                 }
             }
         }

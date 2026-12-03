@@ -341,7 +341,8 @@ pub fn run(
             let areas: Vec<RECT> = outputs.iter().map(|o| o.window.work_area()).collect();
             for (output, work) in outputs.iter_mut().zip(&areas) {
                 let free = output.window.free(work);
-                output.target.set_area(free);
+                // A paused monitor draws once more with the new area.
+                output.stale |= output.target.set_area(free);
             }
             for (output, covered) in outputs.iter_mut().zip(covered(progman, &areas)) {
                 let rules = Rules {
