@@ -25,6 +25,38 @@ const CELLS: [f32; 5] = [0.0, 96.0, 200.0, 320.0, 398.0];
 /// stand in one column.
 const COLUMN: f32 = 680.0;
 
+/// Ready palettes: a name, then `background`, `foreground` and `accent`.
+const PRESETS: [(&str, [[u8; 3]; 3]); 7] = [
+    (
+        "Tokyo Night",
+        [[0x1a, 0x1b, 0x26], [0xc0, 0xca, 0xf5], [0x7a, 0xa2, 0xf7]],
+    ),
+    (
+        "Gruvbox",
+        [[0x28, 0x28, 0x28], [0xeb, 0xdb, 0xb2], [0xfa, 0xbd, 0x2f]],
+    ),
+    (
+        "Catppuccin",
+        [[0x1e, 0x1e, 0x2e], [0xcd, 0xd6, 0xf4], [0xcb, 0xa6, 0xf7]],
+    ),
+    (
+        "Nord",
+        [[0x2e, 0x34, 0x40], [0xec, 0xef, 0xf4], [0x88, 0xc0, 0xd0]],
+    ),
+    (
+        "Rosé Pine",
+        [[0x19, 0x17, 0x24], [0xe0, 0xde, 0xf4], [0xeb, 0xbc, 0xba]],
+    ),
+    (
+        "Monokai",
+        [[0x27, 0x28, 0x22], [0xf8, 0xf8, 0xf2], [0xf9, 0x26, 0x72]],
+    ),
+    (
+        "Paper",
+        [[0xf4, 0xef, 0xe6], [0x2b, 0x2a, 0x33], [0xc0, 0x53, 0x3a]],
+    ),
+];
+
 /// The frame limit of a run that has none in its settings.
 const DEFAULT_FPS: &str = "60";
 
@@ -271,6 +303,25 @@ impl App {
         ui.scope(|ui| {
             ui.set_max_width(430.0);
             note(ui, look, text);
+        });
+        ui.add_space(12.0);
+        let rgb = |colour: Color32| [colour.r(), colour.g(), colour.b()];
+        let current = [rgb(look.bg), rgb(look.fg), rgb(look.accent)];
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+            for (name, values) in PRESETS {
+                let colours = values.map(|[r, g, b]| Color32::from_rgb(r, g, b));
+                let on = values == current;
+                if widgets::preset(ui, look, name, colours, on).clicked() && !on {
+                    for (key, value) in ["background", "foreground", "accent"]
+                        .into_iter()
+                        .zip(values)
+                    {
+                        self.draft.set_value(None, key, Value::Colour(value));
+                    }
+                    self.changed();
+                }
+            }
         });
         ui.add_space(10.0);
         let palette = [

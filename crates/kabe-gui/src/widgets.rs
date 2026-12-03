@@ -261,6 +261,35 @@ pub fn swatch(ui: &Ui, look: &Look, rect: Rect, colour: Color32) {
         .rect_stroke(rect, 3.0, line, StrokeKind::Inside);
 }
 
+/// A ready palette: its three colours and its name. The one in use has the inverted fill.
+pub fn preset(ui: &mut Ui, look: &Look, name: &str, colours: [Color32; 3], on: bool) -> Response {
+    let color = if on { look.bg } else { look.fg };
+    let galley = line(ui, name, plain(TEXT), color);
+    let size = vec2(galley.size().x + 70.0, BUTTON);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    response.widget_info(|| WidgetInfo::selected(Role::Button, true, on, name));
+    let fill = match (on, response.hovered()) {
+        (true, _) => look.fg,
+        (false, false) => look.bg,
+        (false, true) => look.hover,
+    };
+    ui.painter().rect_filled(rect, 8.0, fill);
+    if !on {
+        let frame = Stroke::new(1.0, look.hair);
+        ui.painter()
+            .rect_stroke(rect, 8.0, frame, StrokeKind::Inside);
+    }
+    for (place, colour) in colours.into_iter().enumerate() {
+        let left = rect.left() + 12.0 + 14.0 * place as f32;
+        let block = Rect::from_min_size(pos2(left, rect.center().y - 5.0), vec2(10.0, 10.0));
+        swatch(ui, look, block, colour);
+    }
+    let at = pos2(rect.left() + 58.0, rect.center().y - galley.size().y / 2.0);
+    ui.painter().galley(at, galley, color);
+    focus(ui, look, &response, rect, 8.0);
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
 /// A switch for a value that is on or off.
 pub fn switch(ui: &mut Ui, look: &Look, on: &mut bool, label: &str) -> Response {
     let (rect, mut response) = ui.allocate_exact_size(vec2(42.0, 24.0), Sense::click());
