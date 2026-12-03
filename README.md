@@ -34,10 +34,10 @@ On Windows 11 (24H2 or newer), or on a Wayland compositor with `wlr-layer-shell`
 kabe run [wallpaper] [--fps N] [--scale N] [--covered RULE] [--battery RULE] [--config FILE]
 ```
 
-A wallpaper is a shader file or a wallpaper folder (see below). The end of the file name
-says which language a shader has: `.wgsl` is WGSL, and `.glsl` and `.frag` are GLSL.
-Ctrl+C ends the run. `kabe restore` in another terminal ends it too (see "Commands for a
-run").
+A wallpaper is a shader file, a wallpaper folder or the name of a wallpaper of the library
+(see below). The end of the file name says which language a shader has: `.wgsl` is WGSL,
+and `.glsl` and `.frag` are GLSL. Ctrl+C ends the run. `kabe restore` in another terminal
+ends it too (see "Commands for a run").
 
 `--fps N` is the frame limit (60 when it is not given). A monitor that is slower than
 the frame limit draws at its own rate.
@@ -82,7 +82,7 @@ ahead when kabe draws again.
 `--config FILE` names another file.
 
 ```toml
-shader = "star.glsl"   # a shader file or a wallpaper folder, from the folder of this file
+shader = "survey-massif"   # a name of the library, or a path from the folder of this file
 # shader = 'C:\wallpapers\star.glsl'   # a path with backslashes needs single quotes
 fps = 60
 scale = 100            # the picture size in percent, from 1 to 100
@@ -151,6 +151,22 @@ with parts from 0 to 1. A shader that defines one of these names
 itself gets an error, so take that line out of the shader. In GLSL, `true` and `false`
 work in the code of the shader (`if (fast)`), but not in `#if`: use `1` and `0` there.
 
+### The library
+
+A wallpaper folder in the library has a name: the name of its folder. `kabe run`, `kabe
+set`, `kabe shot` and the `shader` key of the settings file take the name in place of a
+path, as in `kabe run survey-massif`. kabe looks for the name in two folders, in this
+order:
+
+1. Your own wallpapers: `%APPDATA%\kabe\wallpapers` on Windows, and
+   `$XDG_DATA_HOME/kabe/wallpapers` or `~/.local/share/kabe/wallpapers` on Linux.
+2. The wallpapers that come with kabe: the folder `wallpapers` beside the program on
+   Windows, and `../share/kabe/wallpapers` from the program on Linux. A program that was
+   built in the repository takes the folder `wallpapers` of the repository.
+
+A name has no folder part. When no wallpaper of the library has the name, it is a path as
+before, and `./survey-massif` is always a path.
+
 ### The wallpapers of the repository
 
 The folder [wallpapers](wallpapers) has nine wallpapers. Eight are kabe's own, in four
@@ -168,7 +184,7 @@ series of two:
 | `event-chamber` | Event Display: Bubble Chamber. Curved tracks and spirals on faint beam lines. |
 
 ```
-kabe run wallpapers/survey-upland
+kabe run survey-upland
 ```
 
 Each of these takes all its colours from three values of its `wallpaper.toml`:

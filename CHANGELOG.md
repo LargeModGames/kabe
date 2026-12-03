@@ -41,3 +41,6 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
 - Eight own wallpapers in `wallpapers/`, in four series: Survey Sheet, Window Light,
   Colour Fields and Event Display. Each one takes its colours from three values of its
   `wallpaper.toml` and repeats within the hour. The value `speed` makes it move faster.
+- A wallpaper of the library has a name, as in `kabe run survey-massif`. `kabe run`,
+  `kabe set`, `kabe shot` and the `shader` key of `kabe.toml` look the name up in the
+  wallpaper folder of the user, and then in the wallpapers that come with kabe.
