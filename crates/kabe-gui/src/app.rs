@@ -1,0 +1,423 @@
+//! The window: what it knows, and what happens to its changes.
+
+mod library;
+#[cfg(debug_assertions)]
+mod test;
+
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use eframe::egui::{self, Align, Layout, Rect, Stroke, Ui, UiBuilder, pos2, vec2};
+use kabe::command::Command;
+use kabe::library::Library;
+use kabe::settings;
+use kabe::wallpaper::Wallpaper;
+
+use crate::catalog::{self, Entry, Source};
+use crate::draft::Draft;
+use crate::link::{self, Link};
+use crate::look::Look;
+use crate::stage::{Stage, Stills};
+use crate::widgets;
+
+/// The height of the strip at the bottom of the window.
+const FOOT: f32 = 60.0;
+
+/// A changed value goes to the run and to the pictures this long after the last change.
+const SETTLE: Duration = Duration::from_millis(150);
+
+/// The live picture draws this often.
+const FRAME: Duration = Duration::from_millis(16);
+
+/// The answer of the link when no run is there. It is a state, not a fault.
+const NO_RUN: &str = "no run is active";
+
+/// What a monitor draws.
+#[derive(Debug, Clone, PartialEq)]
+enum Shown {
+    /// The wallpaper of the library with this place in the list.
+    Entry(usize),
+    /// A wallpaper that is not in the library.
+    Other(PathBuf),
+}
+
+/// What the draft says for the monitors. It is worked out when the draft or the run changes.
+#[derive(Default)]
+struct View {
+    /// The names of the monitors: those of the run, or without a run those of the draft.
+    monitors: Vec<String>,
+    /// What the monitors with no wallpaper of their own draw.
+    main: Option<Shown>,
+    /// What each monitor of `monitors` draws.
+    each: Vec<Option<Shown>>,
+    /// For each wallpaper of the library, a number that differs when its still differs.
+    keys: Vec<u64>,
+}
+
+/// The window of kabe.
+pub struct App {
+    library: Library,
+    entries: Vec<Entry>,
+    /// The settings file of the user, when the system has a place for it.
+    file: Option<PathBuf>,
+    /// The text of the settings file when the window opened.
+    saved: String,
+    draft: Draft,
+    /// Why the window must not write the settings file.
+    locked: Option<String>,
+    link: Link,
+    /// The run got the draft, so it must read its own file again at the end.
+    sent: bool,
+    /// The monitor that a click changes. `None` stands for each monitor.
+    target: Option<String>,
+    /// The part of the library that the drawer shows.
+    source: Option<Source>,
+    search: String,
+    newest: bool,
+    stage: Stage,
+    stills: Stills,
+    view: View,
+    /// The colours that the style of egui was made for.
+    look: Option<Look>,
+    /// The field that has the keyboard, and its text while it is no value yet.
+    editing: Option<(String, String)>,
+    /// When the changes of the draft go to the run and to the pictures.
+    apply_at: Option<Instant>,
+    /// What last went wrong, for the bottom line.
+    note: Option<String>,
+    /// The window ends.
+    done: bool,
+    #[cfg(debug_assertions)]
+    test: test::Test,
+}
+
+/// The draft file of a settings file: beside it, so a path in it means the same.
+fn draft_path(file: &Path) -> PathBuf {
+    file.with_file_name("kabe.draft.toml")
+}
+
+/// Says if two paths name one place. Windows has no fixed case for a name.
+fn same(a: &Path, b: &Path) -> bool {
+    let fold = |path: &Path| path.to_string_lossy().to_lowercase();
+    a == b
+        || (cfg!(windows) && a.components().count() == b.components().count() && {
+            let pairs = a.components().zip(b.components());
+            pairs
+                .into_iter()
+                .all(|(a, b)| fold(a.as_ref()) == fold(b.as_ref()))
+        })
+}
+
+impl App {
+    /// Reads the library and the settings of the user, and starts the link to the run.
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Result<Self, String> {
+        let render = cc.wgpu_render_state.clone();
+        let render = render.ok_or("the window has no graphics device")?;
+        crate::look::install(&cc.egui_ctx);
+        let library = Library::here();
+        let file = settings::user_path(|name| std::env::var_os(name));
+        let mut locked = None;
+        let saved = match file.as_deref().map(std::fs::read_to_string) {
+            Some(Ok(text)) => text,
+            Some(Err(error)) if error.kind() != std::io::ErrorKind::NotFound => {
+                locked = Some(format!("cannot read the settings file: {error}"));
+                String::new()
+            }
+            _ => String::new(),
+        };
+        let draft = Draft::parse(&saved).unwrap_or_else(|error| {
+            let first = error.lines().next().unwrap_or_default();
+            locked = Some(format!(
+                "kabe.toml has an error, so OK writes nothing: {first}"
+            ));
+            Draft::default()
+        });
+        let link = Link::new(cc.egui_ctx.clone());
+        // A window that ended with no OK and no Cancel left its draft, and the run may
+        // still draw from it.
+        let old = file.as_deref().map(draft_path);
+        if let Some(old) = old.filter(|old| old.exists()) {
+            let _ = std::fs::remove_file(old);
+            link.send(Command::Reload { file: None });
+        }
+        let mut app = Self {
+            entries: catalog::scan(&library),
+            library,
+            file,
+            saved,
+            draft,
+            locked,
+            link,
+            sent: false,
+            target: None,
+            source: None,
+            search: String::new(),
+            newest: false,
+            stage: Stage::new(render.clone()),
+            stills: Stills::new(render),
+            view: View::default(),
+            look: None,
+            editing: None,
+            apply_at: None,
+            note: None,
+            done: false,
+            #[cfg(debug_assertions)]
+            test: test::Test::from_env(),
+        };
+        app.refresh();
+        app.restage();
+        Ok(app)
+    }
+
+    /// Works out again what each monitor draws.
+    fn refresh(&mut self) {
+        let settings = self.draft.settings();
+        let monitors: Vec<String> = match &self.link.state {
+            Some(state) => state.monitors.iter().map(|m| m.name.clone()).collect(),
+            None => settings.monitors.keys().cloned().collect(),
+        };
+        let base = self.file.as_deref().and_then(Path::parent);
+        let shown = |value: &Path| {
+            let path = self.library.locate(value, base.unwrap_or(Path::new("")));
+            let entry = self.entries.iter().position(|e| same(&e.folder, &path));
+            entry.map_or(Shown::Other(path), Shown::Entry)
+        };
+        let main = settings.shader.as_deref().map(shown);
+        let own = |name: &String| {
+            let mut tables = settings.monitors.iter();
+            let table = tables.find(|(key, _)| key.eq_ignore_ascii_case(name));
+            let own = table.and_then(|(_, table)| table.shader.as_deref());
+            own.map(shown).or_else(|| main.clone())
+        };
+        let each = monitors.iter().map(own).collect();
+        let key = |entry: &Entry| {
+            let mut manifest = entry.manifest.clone();
+            manifest.apply(Some(&entry.name), &settings.values);
+            let mut hasher = DefaultHasher::new();
+            format!("{:?}", manifest.define).hash(&mut hasher);
+            hasher.finish()
+        };
+        let keys = self.entries.iter().map(key).collect();
+        self.view = View {
+            monitors,
+            main,
+            each,
+            keys,
+        };
+        // The display that was chosen can be gone.
+        let known = |target: &String| self.view.monitors.iter().any(|m| m == target);
+        if !self.target.as_ref().is_some_and(known) {
+            self.target = None;
+        }
+    }
+
+    /// What the display that is chosen draws.
+    fn chosen(&self) -> Option<&Shown> {
+        let Some(target) = &self.target else {
+            return self.view.main.as_ref();
+        };
+        let place = self.view.monitors.iter().position(|m| m == target)?;
+        self.view.each[place].as_ref()
+    }
+
+    /// The size of the monitor that is chosen, or of the first one, when a run is there.
+    fn monitor_size(&self) -> Option<[u32; 2]> {
+        let monitors = &self.link.state.as_ref()?.monitors;
+        let chosen = |m: &&kabe::command::Monitor| Some(&m.name) == self.target.as_ref();
+        let monitor = monitors.iter().find(chosen).or(monitors.first())?;
+        Some(monitor.size)
+    }
+
+    /// Puts the wallpaper of the display that is chosen on the stage.
+    fn restage(&mut self) {
+        let path = match self.chosen() {
+            Some(Shown::Entry(index)) => self.entries[*index].folder.clone(),
+            Some(Shown::Other(path)) => path.clone(),
+            None => return self.stage.fail("No wallpaper yet. Click one.".to_string()),
+        };
+        match Wallpaper::load(path, &self.draft.settings().values) {
+            Ok(wallpaper) => self.stage.show(&wallpaper),
+            Err(error) => self.stage.fail(error),
+        }
+    }
+
+    /// Sends the draft to the run, and brings the pictures of the window up to it.
+    fn apply(&mut self) {
+        self.apply_at = None;
+        self.refresh();
+        self.restage();
+        let Some(file) = self.file.as_deref().filter(|_| self.locked.is_none()) else {
+            return;
+        };
+        let draft = draft_path(file);
+        let written = file.parent().map_or(Ok(()), std::fs::create_dir_all);
+        match written.and_then(|()| std::fs::write(&draft, self.draft.text())) {
+            Ok(()) => {
+                self.link.send(Command::Reload { file: Some(draft) });
+                self.sent = true;
+            }
+            Err(error) => self.note = Some(format!("cannot write {}: {error}", draft.display())),
+        }
+    }
+
+    /// Records a change of a value: it goes on its way when no other one follows it.
+    fn changed(&mut self) {
+        self.apply_at = Some(Instant::now() + SETTLE);
+    }
+
+    /// Takes in what the run answered.
+    fn listen(&mut self) {
+        let had_run = self.link.state.is_some();
+        let (answers, new) = self.link.answers();
+        for (command, done) in answers {
+            match done {
+                Err(error) if error != NO_RUN => {
+                    self.note = Some(error.lines().next().unwrap_or_default().to_string());
+                }
+                Ok(_) if matches!(command, Command::Reload { .. }) => self.note = None,
+                _ => {}
+            }
+        }
+        if new {
+            self.refresh();
+            self.restage();
+            // A run that starts now reads the file, and the draft has more.
+            if !had_run && self.link.state.is_some() && self.draft.text() != self.saved {
+                self.apply_at = Some(Instant::now());
+            }
+        }
+    }
+
+    /// Ends the window. `keep` writes the draft as the settings file, and without it the
+    /// run goes back to the file as it was.
+    fn finish(&mut self, ctx: &egui::Context, keep: bool) {
+        if std::mem::replace(&mut self.done, true) {
+            return;
+        }
+        let text = self.draft.text();
+        let write = keep && self.locked.is_none() && text != self.saved;
+        if let Some(file) = &self.file {
+            let draft = draft_path(file);
+            if write {
+                // The draft takes the place of the file in one step.
+                let folder = file.parent().map_or(Ok(()), std::fs::create_dir_all);
+                let moved = folder
+                    .and_then(|()| std::fs::write(&draft, &text))
+                    .and_then(|()| std::fs::rename(&draft, file));
+                if let Err(error) = moved {
+                    eprintln!("kabe-gui: cannot write {}: {error}", file.display());
+                }
+            } else {
+                let _ = std::fs::remove_file(draft);
+            }
+        }
+        if self.sent || write {
+            // The window ends now, so this waits for the run.
+            let _ = link::tell(&Command::Reload { file: None });
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
+    /// The line at the bottom: what went wrong, or what OK and Cancel do.
+    fn hint(&self) -> String {
+        if let Some(note) = self.note.as_ref().or(self.locked.as_ref()) {
+            return note.clone();
+        }
+        if self.link.state.is_none() {
+            return "No run is active. OK keeps the choice for the next run.".to_string();
+        }
+        let place = self.target.as_deref().unwrap_or("the desktop");
+        format!("Live on {place}. OK keeps it, Cancel puts back what was there.")
+    }
+
+    /// The strip at the bottom: the line, OK and Cancel.
+    fn footer(&mut self, ui: &mut Ui, look: &Look, rect: Rect) {
+        let line = Stroke::new(1.0, look.hair);
+        ui.painter().hline(rect.x_range(), rect.top(), line);
+        let inner = Rect::from_min_max(
+            pos2(rect.left() + 28.0, rect.top()),
+            pos2(rect.right() - 26.0, rect.bottom()),
+        );
+        let layout = Layout::right_to_left(Align::Center);
+        let builder = UiBuilder::new().max_rect(inner).layout(layout);
+        ui.scope_builder(builder, |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let ctx = ui.ctx().clone();
+            if widgets::button(ui, look, "Cancel", false, 110.0).clicked() {
+                self.finish(&ctx, false);
+            }
+            if widgets::button(ui, look, "OK", true, 110.0).clicked() {
+                self.finish(&ctx, true);
+            }
+            ui.add_space(8.0);
+            let hint = egui::RichText::new(self.hint()).color(look.dim);
+            ui.add(egui::Label::new(hint).truncate());
+        });
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.listen();
+        #[cfg(debug_assertions)]
+        if let Some(keep) = self.test.finish.take() {
+            self.finish(&ctx, keep);
+        }
+        let look = Look::new(&self.draft.settings().values);
+        if self.look != Some(look) {
+            ctx.set_theme(egui::ThemePreference::Dark);
+            ctx.set_style_of(egui::Theme::Dark, look.style());
+            self.look = Some(look);
+        }
+        let full = ui.max_rect();
+        ui.painter().rect_filled(full, 0.0, look.bg);
+        let split = full.bottom() - FOOT;
+        let body = Rect::from_min_max(full.min, pos2(full.right(), split));
+        let foot = Rect::from_min_max(pos2(full.left(), split), full.max);
+        self.library_screen(ui, &look, body);
+        self.footer(ui, &look, foot);
+
+        // The close button of the window counts as OK.
+        if ctx.input(|input| input.viewport().close_requested()) {
+            self.finish(&ctx, true);
+        }
+        let now = Instant::now();
+        match self.apply_at {
+            Some(at) if at <= now => self.apply(),
+            Some(at) => ctx.request_repaint_after(at - now),
+            None => {}
+        }
+        ctx.request_repaint_after(FRAME);
+    }
+
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        let look = self.look.unwrap_or_else(|| Look::new(&Default::default()));
+        look.bg.to_normalized_gamma_f32()
+    }
+
+    #[cfg(debug_assertions)]
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        self.test.feed(ctx, raw_input);
+    }
+}
+
+/// A region of the window with its own layout.
+fn region(ui: &mut Ui, rect: Rect, layout: Layout, add: impl FnOnce(&mut Ui)) {
+    ui.scope_builder(UiBuilder::new().max_rect(rect).layout(layout), add);
+}
+
+/// The size of a value in whole pixels of the screen.
+fn pixels(ui: &Ui, size: egui::Vec2) -> [u32; 2] {
+    let size = size * ui.ctx().pixels_per_point();
+    [
+        size.x.round().max(1.0) as u32,
+        size.y.round().max(1.0) as u32,
+    ]
+}
+
+/// A rectangle from its left top corner and its size.
+fn rect_at(left: f32, top: f32, width: f32, height: f32) -> Rect {
+    Rect::from_min_size(pos2(left, top), vec2(width, height))
+}

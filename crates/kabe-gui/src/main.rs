@@ -1,0 +1,52 @@
+//! kabe-gui: the window of kabe. It ends fully when it closes: the renderer runs alone.
+
+// A release build has no console window.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod app;
+mod catalog;
+mod draft;
+mod link;
+mod look;
+mod stage;
+mod widgets;
+
+use eframe::{egui, egui_wgpu, wgpu};
+
+fn main() -> eframe::Result {
+    let mut setup = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
+    // The graphics API of the renderer on this platform.
+    setup.instance_descriptor.backends = if cfg!(windows) {
+        wgpu::Backends::from_env().unwrap_or(wgpu::Backends::DX12)
+    } else {
+        wgpu::Backends::VULKAN
+    };
+    let size = [1440.0, 900.0];
+    #[cfg(debug_assertions)]
+    let size = test_size().unwrap_or(size);
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("kabe")
+            .with_app_id("kabe")
+            .with_inner_size(size)
+            .with_min_inner_size([960.0, 600.0]),
+        wgpu_options: egui_wgpu::WgpuConfiguration {
+            wgpu_setup: setup.into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    eframe::run_native(
+        "kabe",
+        options,
+        Box::new(|cc| Ok(Box::new(app::App::new(cc)?))),
+    )
+}
+
+/// The size of the window that a check script asks for: `KABE_GUI_TEST_SIZE=1440x900`.
+#[cfg(debug_assertions)]
+fn test_size() -> Option<[f32; 2]> {
+    let size = std::env::var("KABE_GUI_TEST_SIZE").ok()?;
+    let (width, height) = size.split_once('x')?;
+    Some([width.parse().ok()?, height.parse().ok()?])
+}

@@ -1,0 +1,250 @@
+//! The pictures of the window: the live picture of one wallpaper, and the stills of the library.
+
+use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::time::{Duration, Instant};
+
+use eframe::egui::{self, ColorImage, TextureHandle, TextureId, TextureOptions};
+use eframe::egui_wgpu::RenderState;
+use eframe::wgpu;
+use kabe::render::{Renderer, STILL_FORMAT};
+use kabe::shader::{Language, Source, Uniforms, wrapped_time};
+use kabe::wallpaper::Wallpaper;
+
+/// A number that differs when the shader text or a value of a wallpaper differs.
+pub fn key(source: Source<'_>) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    (source.language == Language::Glsl).hash(&mut hasher);
+    source.defines.hash(&mut hasher);
+    source.text.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// The live picture: one wallpaper that draws each frame into a texture of the window.
+pub struct Stage {
+    render: RenderState,
+    renderer: Option<Renderer>,
+    /// The [`key`] of the wallpaper that `renderer` draws.
+    shown: Option<u64>,
+    texture: Option<wgpu::Texture>,
+    id: Option<TextureId>,
+    start: Instant,
+    last: Instant,
+    frames: u32,
+    /// Why the wallpaper cannot draw.
+    pub error: Option<String>,
+}
+
+impl Stage {
+    /// A stage with no wallpaper, on the graphics device of the window.
+    pub fn new(render: RenderState) -> Self {
+        let now = Instant::now();
+        Self {
+            render,
+            renderer: None,
+            shown: None,
+            texture: None,
+            id: None,
+            start: now,
+            last: now,
+            frames: 0,
+            error: None,
+        }
+    }
+
+    /// Puts a wallpaper on the stage. A wallpaper with an error leaves the last good picture.
+    pub fn show(&mut self, wallpaper: &Wallpaper) {
+        let source = wallpaper.source();
+        if self.shown == Some(key(source)) {
+            return;
+        }
+        self.shown = Some(key(source));
+        let (device, queue) = (self.render.device.clone(), self.render.queue.clone());
+        let made = match &mut self.renderer {
+            Some(renderer) => renderer.set_shader(source),
+            None => Renderer::new(device, queue, STILL_FORMAT, source).map(|renderer| {
+                self.renderer = Some(renderer);
+            }),
+        };
+        self.error = made.err().map(|error| error.to_string());
+    }
+
+    /// Says that no wallpaper can be shown, and why.
+    pub fn fail(&mut self, error: String) {
+        self.shown = None;
+        self.error = Some(error);
+    }
+
+    /// Draws the frame of this moment at `size` pixels, with the pointer at `mouse`. Gives
+    /// the texture for the window, or `None` while there is no picture.
+    pub fn draw(&mut self, size: [u32; 2], mouse: [f32; 2]) -> Option<TextureId> {
+        let renderer = self.renderer.as_ref()?;
+        let size =
+            size.map(|side| side.clamp(1, self.render.device.limits().max_texture_dimension_2d));
+        let fits = |texture: &wgpu::Texture| [texture.width(), texture.height()] == size;
+        if !self.texture.as_ref().is_some_and(fits) {
+            let texture = self.render.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("kabe-stage"),
+                size: wgpu::Extent3d {
+                    width: size[0],
+                    height: size[1],
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: STILL_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            // egui reads a texture as the bytes of the screen, and the shader writes those.
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            let mut egui = self.render.renderer.write();
+            let (device, filter) = (&self.render.device, wgpu::FilterMode::Linear);
+            match self.id {
+                Some(id) => egui.update_egui_texture_from_wgpu_texture(device, &view, filter, id),
+                None => self.id = Some(egui.register_native_texture(device, &view, filter)),
+            }
+            self.texture = Some(texture);
+            self.frames = 0;
+        }
+        let now = Instant::now();
+        // The window can draw more often than the picture needs.
+        if self.frames > 0 && now - self.last < Duration::from_millis(15) {
+            return self.id;
+        }
+        let uniforms = Uniforms {
+            resolution: size.map(|side| side as f32),
+            mouse,
+            time: wrapped_time(now - self.start),
+            delta: (now - self.last).as_secs_f32(),
+            frame: self.frames,
+        };
+        renderer.render(self.texture.as_ref()?, &uniforms).ok()?;
+        self.last = now;
+        self.frames = self.frames.wrapping_add(1);
+        self.id
+    }
+}
+
+/// The still of one wallpaper: its picture, or why it has none.
+struct Still {
+    /// The number of the caller for the wallpaper and its values when the still was drawn.
+    key: u64,
+    picture: Result<TextureHandle, String>,
+}
+
+/// The stills of the library, drawn when a tile first needs one.
+pub struct Stills {
+    render: RenderState,
+    stills: HashMap<String, Still>,
+}
+
+/// A still is drawn with this many pixels for each pixel of its tile, and then made small.
+const OVERSAMPLE: u32 = 3;
+
+impl Stills {
+    /// No stills yet, on the graphics device of the window.
+    pub fn new(render: RenderState) -> Self {
+        Self {
+            render,
+            stills: HashMap::new(),
+        }
+    }
+
+    /// The still of the wallpaper `name`, if one is drawn. It can be an old one.
+    pub fn get(&self, name: &str) -> Option<&TextureHandle> {
+        self.stills.get(name)?.picture.as_ref().ok()
+    }
+
+    /// Says if the still of `name` was drawn, or failed, for this number of the caller.
+    pub fn is_current(&self, name: &str, key: u64) -> bool {
+        self.stills.get(name).is_some_and(|still| still.key == key)
+    }
+
+    /// Draws the still of a wallpaper at `size` pixels: its frame after 10 seconds. `key`
+    /// is the number of the caller for this wallpaper with its values.
+    pub fn draw(
+        &mut self,
+        ctx: &egui::Context,
+        name: &str,
+        key: u64,
+        wallpaper: &Wallpaper,
+        size: [u32; 2],
+    ) {
+        let large = size.map(|side| side * OVERSAMPLE);
+        let (device, queue) = (self.render.device.clone(), self.render.queue.clone());
+        let picture = wallpaper.still_on(device, queue, large, 10).map(|pixels| {
+            let small = shrink(&pixels, size, OVERSAMPLE);
+            let image = ColorImage::from_rgba_unmultiplied(size.map(|side| side as usize), &small);
+            ctx.load_texture(name, image, TextureOptions::LINEAR)
+        });
+        self.stills.insert(name.to_string(), Still { key, picture });
+    }
+
+    /// Records that the wallpaper `name` has no still for this number of the caller, so it
+    /// is not tried again for each frame.
+    pub fn fail(&mut self, name: &str, key: u64, error: String) {
+        let picture = Err(error);
+        self.stills.insert(name.to_string(), Still { key, picture });
+    }
+}
+
+/// Makes a picture of `size` pixels from one with `by` times its width and height: each
+/// pixel is the mean of a block. Both have four bytes for each pixel.
+fn shrink(pixels: &[u8], size: [u32; 2], by: u32) -> Vec<u8> {
+    let [width, height] = size.map(|side| side as usize);
+    let by = by as usize;
+    let mut small = Vec::with_capacity(width * height * 4);
+    for y in 0..height {
+        for x in 0..width {
+            for channel in 0..4 {
+                let mut sum = 0;
+                for row in 0..by {
+                    let start = ((y * by + row) * width * by + x * by) * 4 + channel;
+                    sum += (0..by)
+                        .map(|column| u32::from(pixels[start + column * 4]))
+                        .sum::<u32>();
+                }
+                small.push((sum / (by * by) as u32) as u8);
+            }
+        }
+    }
+    small
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_small_picture_has_the_mean_of_each_block() {
+        // Two pixels wide and one high, from blocks of two by two.
+        let block = |left: [u8; 4], right: [u8; 4]| [left, left, right, right].concat();
+        let top = block([0, 10, 20, 255], [100, 100, 100, 255]);
+        let bottom = block([4, 30, 20, 255], [200, 100, 0, 255]);
+        let pixels = [top, bottom].concat();
+        assert_eq!(
+            shrink(&pixels, [2, 1], 2),
+            [2, 20, 20, 255, 150, 100, 50, 255]
+        );
+        assert_eq!(shrink(&pixels, [4, 2], 1), pixels);
+    }
+
+    #[test]
+    fn the_key_of_a_wallpaper_follows_its_text_and_its_values() {
+        let values = [("speed".to_string(), "6.0".to_string())];
+        let other = [("speed".to_string(), "3.0".to_string())];
+        let source = |defines, text| Source {
+            language: Language::Wgsl,
+            defines,
+            text,
+        };
+        let base = key(source(&values, "a"));
+        assert_eq!(base, key(source(&values, "a")));
+        assert_ne!(base, key(source(&other, "a")));
+        assert_ne!(base, key(source(&values, "b")));
+        assert_ne!(base, key(Source::glsl("a")));
+    }
+}

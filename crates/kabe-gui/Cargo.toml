@@ -1,0 +1,29 @@
+[package]
+name = "kabe-gui"
+description = "The window of kabe: choose a wallpaper and change its values"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+readme = "../../README.md"
+
+[lints]
+workspace = true
+
+[dependencies]
+# `wgpu_no_default_features`: the window draws with the wgpu of the renderer and its backends.
+eframe = { version = "0.38", default-features = false, features = [
+    "clipboard",
+    "default_fonts",
+    "wayland",
+    "wgpu_no_default_features",
+] }
+kabe = { path = "../kabe" }
+toml_edit = "0.25"
+
+[target.'cfg(windows)'.dependencies]
+# Screen readers. On Linux this feature needs 64 more crates.
+eframe = { version = "0.38", default-features = false, features = ["accesskit"] }
