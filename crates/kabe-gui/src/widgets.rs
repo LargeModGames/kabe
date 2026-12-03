@@ -8,7 +8,7 @@ use eframe::egui::{
 };
 use eframe::epaint::RectShape;
 
-use crate::look::{Look, STRONG, mix};
+use crate::look::{Look, STRONG, WIDE, mix};
 
 /// The size of the text that is read.
 pub const TEXT: f32 = 13.0;
@@ -59,7 +59,7 @@ pub fn wide(ui: &mut Ui, look: &Look, name: &str, size: f32, spacing: f32, width
     let job = |size: f32| {
         let format = TextFormat {
             extra_letter_spacing: size * spacing,
-            ..TextFormat::simple(strong(size), look.fg)
+            ..TextFormat::simple(FontId::new(size, FontFamily::Name(WIDE.into())), look.fg)
         };
         LayoutJob::single_section(name.to_uppercase(), format)
     };

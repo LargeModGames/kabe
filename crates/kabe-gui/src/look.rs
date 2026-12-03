@@ -9,6 +9,12 @@ use kabe::settings::Values;
 /// The font family of the text that carries weight: names, what is chosen, the primary action.
 pub const STRONG: &str = "strong";
 
+/// The font family of the wide capitals: "KABE" and the name of a wallpaper.
+pub const WIDE: &str = "wide";
+
+/// Syncopate Bold by Astigmatic, with the Apache License 2.0 (see the folder `fonts`).
+const SYNCOPATE: &[u8] = include_bytes!("../fonts/Syncopate-Bold.ttf");
+
 /// The colours of the window. Each one is a palette value or a mix of two.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Look {
@@ -168,6 +174,12 @@ pub fn fonts() -> FontDefinitions {
         FontFamily::Name(STRONG.into()),
         FontFamily::Monospace,
     ];
+    let wide = FontData::from_static(SYNCOPATE);
+    fonts.font_data.insert(WIDE.to_string(), wide.into());
+    // A letter that the wide font does not have comes from the fonts of plain text.
+    let mut wide = vec![WIDE.to_string()];
+    wide.extend(fonts.families[&FontFamily::Proportional].clone());
+    fonts.families.insert(FontFamily::Name(WIDE.into()), wide);
     for (family, file) in families.into_iter().zip(system_fonts()) {
         let Some(bytes) = file.and_then(|file| std::fs::read(file).ok()) else {
             continue;
