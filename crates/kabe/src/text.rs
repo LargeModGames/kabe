@@ -9,6 +9,8 @@ use glyphon::{
 };
 use serde::Deserialize;
 
+use crate::media::{self, Media};
+
 /// Which point of a line of text is at its position.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -25,7 +27,8 @@ pub enum Align {
 /// One line of text of a wallpaper.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Line {
-    /// The text, with the `%` parts of `strftime` for the local date and time.
+    /// The text, with the `%` parts of `strftime` for the local date and time, and parts
+    /// such as `{media.title}` for the playing track.
     pub text: String,
     /// The position of the top of the line, in percent of the picture from its top left.
     pub at: [f32; 2],
@@ -40,18 +43,31 @@ pub struct Line {
 }
 
 impl Line {
-    /// The text of the line at the moment `now`.
+    /// The text of the line at the moment `now`, while `media` plays. A line for the
+    /// playing track is empty while no player has a track.
     #[must_use]
-    pub fn shown(&self, now: &DateTime<Local>) -> String {
+    pub fn shown(&self, now: &DateTime<Local>, media: &Media) -> String {
+        if media::wanted(&self.text) && media.title.is_empty() {
+            return String::new();
+        }
         let mut shown = String::new();
         // A part that the moment cannot fill ends the text. It is no panic.
         let _ = write!(shown, "{}", now.format(&self.text));
-        shown
+        match media.fill(&shown) {
+            Ok(filled) => filled,
+            Err(_) => shown,
+        }
     }
 }
 
-/// Says what is wrong with the `%` parts of `text`, if something is.
+/// Says what is wrong with the `%` and `{media.}` parts of `text`, if something is.
 pub fn check(text: &str) -> Result<(), String> {
+    if let Err(name) = Media::default().fill(text) {
+        return Err(format!(
+            "`{{media.{name}}}` in `{text}` is no part of the playing track: the parts are {}",
+            media::NAMES.join(", ")
+        ));
+    }
     let bad = chrono::format::StrftimeItems::new(text)
         .any(|item| matches!(item, chrono::format::Item::Error));
     if bad {
@@ -128,12 +144,18 @@ impl Layer {
         size: [u32; 2],
     ) -> Result<(), String> {
         let now = Local::now();
+        let wanted = lines.iter().any(|line| media::wanted(&line.text));
+        let media = if wanted {
+            media::now()
+        } else {
+            Media::default()
+        };
         let resized = self.size != size;
         let mut changed = resized;
         let empty = || (String::new(), Buffer::new_empty(Metrics::new(1.0, 1.0)));
         self.buffers.resize_with(lines.len(), empty);
         for (line, (shown, buffer)) in lines.iter().zip(&mut self.buffers) {
-            let text = line.shown(&now);
+            let text = line.shown(&now, &media);
             if !resized && *shown == text {
                 continue;
             }
@@ -213,12 +235,32 @@ mod tests {
     #[test]
     fn a_line_shows_the_date_and_the_time_of_the_moment() {
         let moment = Local.with_ymd_and_hms(2026, 12, 3, 9, 5, 7).unwrap();
-        assert_eq!(line("%H:%M").shown(&moment), "09:05");
+        let none = Media::default();
+        assert_eq!(line("%H:%M").shown(&moment, &none), "09:05");
         assert_eq!(
-            line("%A %-d %B %Y").shown(&moment),
+            line("%A %-d %B %Y").shown(&moment, &none),
             "Thursday 3 December 2026"
         );
-        assert_eq!(line("kabe 100%%").shown(&moment), "kabe 100%");
+        assert_eq!(line("kabe 100%%").shown(&moment, &none), "kabe 100%");
+    }
+
+    #[test]
+    fn a_line_shows_the_playing_track_and_nothing_without_one() {
+        let moment = Local.with_ymd_and_hms(2026, 12, 3, 9, 5, 7).unwrap();
+        let track = Media {
+            title: "50% {media.album}".to_string(),
+            artist: "A".to_string(),
+            ..Media::default()
+        };
+        let playing = line("%H {media.artist}: {media.title}");
+        assert_eq!(playing.shown(&moment, &track), "09 A: 50% {media.album}");
+        assert_eq!(playing.shown(&moment, &Media::default()), "");
+        assert!(check("{media.title}").is_ok());
+        let error = check("{media.song}").unwrap_err();
+        assert!(
+            error.contains("`{media.song}`") && error.contains("title"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -228,6 +270,6 @@ mod tests {
         let error = check("50% done").unwrap_err();
         assert!(error.contains("`50% done`"), "{error}");
         let moment = Local.with_ymd_and_hms(2026, 12, 3, 9, 5, 7).unwrap();
-        let _ = line("50% done").shown(&moment);
+        let _ = line("50% done").shown(&moment, &Media::default());
     }
 }

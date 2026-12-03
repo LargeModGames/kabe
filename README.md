@@ -217,6 +217,25 @@ Without `font`, and for a font that the system does not have, kabe takes the san
 font of the system. The text has the render scale of the picture, so it is softer below
 100.
 
+A line can show the track that a media player plays:
+
+```toml
+[[text]]
+text = "{media.artist}: {media.title}   {media.position} / {media.length}"
+x = 3
+y = 90
+size = 2
+colour = "accent"
+```
+
+The parts are `{media.title}`, `{media.artist}`, `{media.album}`, `{media.position}` and
+`{media.length}`. The last two are times such as `1:05`. A line with such a part is empty
+while no player has a track. kabe reads the track from the media players of the system
+(MPRIS on the session bus), so each player that shows itself there works: spotatui, a
+browser, mpv with its MPRIS plugin. When more than one player runs, kabe takes the one
+that plays. kabe looks once a second, and only when a wallpaper shows the track. On
+Windows these parts are empty for now.
+
 ### The library
 
 A wallpaper folder in the library has a name: the name of its folder. `kabe run`, `kabe
@@ -292,6 +311,8 @@ A WGSL wallpaper shader defines `main_image`. It reads the uniform block `kabe`:
 // kabe.delta: f32             seconds since the previous frame
 // kabe.frame: u32             frame counter
 // kabe.date: vec4<f32>        year, month (1 to 12), day, seconds since midnight
+// kabe.media: vec4<f32>       the playing track: position and length in seconds,
+//                             1 while it plays, 1 while a player has a track
 
 fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
     let uv = frag_coord / kabe.resolution;
@@ -300,7 +321,9 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
 ```
 
 `kabe.date` has the local time of the system, so a shader can draw a clock or follow the
-time of day. `kabe shot` takes the time of the moment of the shot.
+time of day. `kabe shot` takes the time of the moment of the shot. `kabe.media` follows the
+media players of the system, as the text parts in "Text over the picture" do. A GLSL shader
+reads the same four numbers as `kabe_media`.
 
 ### GLSL in the Shadertoy form
 

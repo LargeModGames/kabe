@@ -3,6 +3,7 @@
 pub mod command;
 pub mod library;
 pub mod manifest;
+pub mod media;
 pub mod pacing;
 pub mod pause;
 pub mod png;

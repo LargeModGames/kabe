@@ -93,7 +93,7 @@ impl<'a> Source<'a> {
 }
 
 /// Byte size of the packed `struct Kabe` uniform buffer.
-pub const UNIFORM_SIZE: usize = 48;
+pub const UNIFORM_SIZE: usize = 64;
 
 /// Vertex entry point name defined in [`VERTEX_WGSL`].
 pub const VERTEX_ENTRY: &str = "kabe_vs";
@@ -116,6 +116,7 @@ struct Kabe {
     delta: f32,
     frame: u32,
     date: vec4<f32>,
+    media: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> kabe: Kabe;
@@ -136,6 +137,7 @@ layout(set = 0, binding = 0) uniform Kabe {
     float kabe_delta;
     uint kabe_frame;
     vec4 kabe_date;
+    vec4 kabe_media;
 };
 layout(location = 0) out vec4 kabe_color;
 vec3 iResolution;
@@ -252,9 +254,10 @@ pub fn build(source: Source<'_>) -> String {
     text
 }
 
-/// Packs uniform values into the 48-byte WGSL layout of `struct Kabe`.
+/// Packs uniform values into the 64-byte WGSL layout of `struct Kabe`. `media` is the
+/// playing track, from [`crate::media::Media::uniform`].
 #[must_use]
-pub fn pack_uniforms(uniforms: &Uniforms) -> [u8; UNIFORM_SIZE] {
+pub fn pack_uniforms(uniforms: &Uniforms, media: [f32; 4]) -> [u8; UNIFORM_SIZE] {
     let mut bytes = [0u8; UNIFORM_SIZE];
     bytes[0..4].copy_from_slice(&uniforms.resolution[0].to_le_bytes());
     bytes[4..8].copy_from_slice(&uniforms.resolution[1].to_le_bytes());
@@ -263,7 +266,8 @@ pub fn pack_uniforms(uniforms: &Uniforms) -> [u8; UNIFORM_SIZE] {
     bytes[16..20].copy_from_slice(&uniforms.time.to_le_bytes());
     bytes[20..24].copy_from_slice(&uniforms.delta.to_le_bytes());
     bytes[24..28].copy_from_slice(&uniforms.frame.to_le_bytes());
-    for (part, bytes) in uniforms.date.iter().zip(bytes[32..].as_chunks_mut::<4>().0) {
+    let parts = uniforms.date.iter().chain(&media);
+    for (part, bytes) in parts.zip(bytes[32..].as_chunks_mut::<4>().0) {
         *bytes = part.to_le_bytes();
     }
     bytes
@@ -382,8 +386,8 @@ mod tests {
             frame: 42,
             date: [2026.0, 12.0, 3.0, 61_200.5],
         };
-        let packed = pack_uniforms(&uniforms);
-        let mut expected = [0u8; 48];
+        let packed = pack_uniforms(&uniforms, [61.5, 366.0, 1.0, 1.0]);
+        let mut expected = [0u8; 64];
         expected[0..4].copy_from_slice(&1920.0_f32.to_le_bytes());
         expected[4..8].copy_from_slice(&1080.0_f32.to_le_bytes());
         expected[8..12].copy_from_slice(&123.5_f32.to_le_bytes());
@@ -396,6 +400,10 @@ mod tests {
         expected[36..40].copy_from_slice(&12.0_f32.to_le_bytes());
         expected[40..44].copy_from_slice(&3.0_f32.to_le_bytes());
         expected[44..48].copy_from_slice(&61_200.5_f32.to_le_bytes());
+        expected[48..52].copy_from_slice(&61.5_f32.to_le_bytes());
+        expected[52..56].copy_from_slice(&366.0_f32.to_le_bytes());
+        expected[56..60].copy_from_slice(&1.0_f32.to_le_bytes());
+        expected[60..64].copy_from_slice(&1.0_f32.to_le_bytes());
         assert_eq!(packed, expected);
     }
 
@@ -670,7 +678,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
                 &build(Source::glsl(GLSL_VALID)),
             )
             .unwrap();
-        let expected = (vec![0, 8, 16, 20, 24, 32], UNIFORM_SIZE as u32);
+        let expected = (vec![0, 8, 16, 20, 24, 32, 48], UNIFORM_SIZE as u32);
         assert_eq!(kabe_layout(&wgsl), expected);
         assert_eq!(kabe_layout(&glsl), expected);
     }

@@ -96,6 +96,8 @@ pub struct Renderer {
     pipeline: wgpu::RenderPipeline,
     uniform_buffer: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
+    /// The shader reads the playing track.
+    media: bool,
     lines: Vec<Line>,
     /// Draws `lines`. A wallpaper with no text has none.
     layer: Option<Layer>,
@@ -153,6 +155,7 @@ impl Renderer {
             pipeline,
             uniform_buffer,
             bind_group,
+            media: reads_media(source),
             lines: Vec::new(),
             layer: None,
         };
@@ -173,6 +176,7 @@ impl Renderer {
     pub fn set_shader(&mut self, source: Source<'_>) -> Result<(), RenderError> {
         shader::validate(source)?;
         self.pipeline = create_pipeline(&self.device, &self.pipeline_layout, self.format, source)?;
+        self.media = reads_media(source);
         self.set_lines(source.lines);
         Ok(())
     }
@@ -195,7 +199,12 @@ impl Renderer {
                 actual: target.format(),
             });
         }
-        let bytes = shader::pack_uniforms(uniforms);
+        let media = if self.media {
+            crate::media::now().uniform()
+        } else {
+            [0.0; 4]
+        };
+        let bytes = shader::pack_uniforms(uniforms, media);
         self.queue.write_buffer(&self.uniform_buffer, 0, &bytes);
         if let Some(layer) = &mut self.layer {
             let size = [target.width(), target.height()];
@@ -266,6 +275,11 @@ impl Renderer {
         }
         pixels
     }
+}
+
+/// The shader text names the `media` uniform. Only then does the reader of the track start.
+fn reads_media(source: Source<'_>) -> bool {
+    source.text.contains("kabe.media") || source.text.contains("kabe_media")
 }
 
 /// A texture that a renderer can draw into and that can be read back.
