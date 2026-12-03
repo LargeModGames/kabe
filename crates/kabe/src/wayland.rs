@@ -248,7 +248,8 @@ impl App {
                 let monitor = |output: &Output| {
                     let paused = self.user_pause || output.paused.is_paused();
                     let size = output.size.map(|side| side * output.scale);
-                    self.show.monitor(&output.name, size, paused)
+                    let free = output.target.as_ref().map_or(Area::WHOLE, Target::area);
+                    self.show.monitor(&output.name, size, paused, free)
                 };
                 let state = State {
                     scale: self.scale.get(),

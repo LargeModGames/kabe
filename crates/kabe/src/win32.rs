@@ -445,7 +445,8 @@ fn obey(
         Command::State => {
             let monitor = |output: &Output| {
                 let paused = *user_pause || output.paused.is_paused();
-                show.monitor(&output.name, output.window.size, paused)
+                let free = output.target.area();
+                show.monitor(&output.name, output.window.size, paused, free)
             };
             let state = State {
                 scale: scale.get(),

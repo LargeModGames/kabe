@@ -296,6 +296,12 @@ impl Renderer {
         changed
     }
 
+    /// The part of the picture that no bar of the system covers.
+    #[must_use]
+    pub fn area(&self) -> Area {
+        self.area
+    }
+
     /// Returns the texture format this renderer was created for.
     #[must_use]
     pub fn format(&self) -> wgpu::TextureFormat {

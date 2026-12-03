@@ -109,6 +109,9 @@ pub struct Monitor {
     pub fps: u32,
     /// The monitor draws nothing now.
     pub paused: bool,
+    /// The part of the monitor that no bar of the system covers, in its pixels: left, top,
+    /// right, bottom.
+    pub free: [u32; 4],
     /// The wallpaper: its folder, its manifest or its shader file, as a full path.
     pub wallpaper: PathBuf,
 }
@@ -122,8 +125,9 @@ impl State {
         let mut text = format!("run\t{}\t{}\n", self.scale, word(self.paused));
         for monitor in &self.monitors {
             let [width, height] = monitor.size;
+            let [left, top, right, bottom] = monitor.free;
             text += &format!(
-                "monitor\t{}\t{width}x{height}\t{}\t{}\t{}\n",
+                "monitor\t{}\t{width}x{height}\t{}\t{}\t{left},{top},{right},{bottom}\t{}\n",
                 monitor.name,
                 monitor.fps,
                 word(monitor.paused),
@@ -148,16 +152,27 @@ impl State {
         };
         let monitor = |line: &str| {
             // The path is the last part, so a tab in it does no harm.
-            let parts: Vec<&str> = line.splitn(6, '\t').collect();
-            let ["monitor", name, size, fps, word, wallpaper] = parts[..] else {
+            let parts: Vec<&str> = line.splitn(7, '\t').collect();
+            let ["monitor", name, size, fps, word, free, wallpaper] = parts[..] else {
                 return None;
             };
             let (width, height) = size.split_once('x')?;
+            let mut sides = free.split(',').map(|side| side.parse().ok());
+            let free = [
+                sides.next()??,
+                sides.next()??,
+                sides.next()??,
+                sides.next()??,
+            ];
+            if sides.next().is_some() {
+                return None;
+            }
             Some(Monitor {
                 name: name.to_string(),
                 size: [width.parse().ok()?, height.parse().ok()?],
                 fps: fps.parse().ok()?,
                 paused: paused(word)?,
+                free,
                 wallpaper: PathBuf::from(wallpaper),
             })
         };
@@ -292,6 +307,7 @@ mod tests {
             size: [2560, 1440],
             fps: 60,
             paused,
+            free: [0, 35, 2560, 1392],
             wallpaper: PathBuf::from(wallpaper),
         };
         let state = State {
@@ -303,7 +319,8 @@ mod tests {
             ],
         };
         let text = state.text();
-        assert!(text.starts_with("run\t75\tdrawing\nmonitor\tDISPLAY1\t2560x1440\t60\tdrawing\t"));
+        let start = "run\t75\tdrawing\nmonitor\tDISPLAY1\t2560x1440\t60\tdrawing\t0,35,2560,1392\t";
+        assert!(text.starts_with(start), "{text}");
         assert_eq!(State::parse(&text), Some(state));
         let none = State {
             scale: 100,
@@ -317,9 +334,12 @@ mod tests {
             "ok\n",
             "run\t100\n",
             "run\tfull\tdrawing\n",
-            "run\t100\tdrawing\nmonitor\tA\t1x1\t60\tdrawing\n",
-            "run\t100\tdrawing\nmonitor\tA\t1920\t60\tdrawing\ta.glsl\n",
-            "run\t100\tdrawing\nscreen\tA\t1x1\t60\tdrawing\ta.glsl\n",
+            "run\t100\tdrawing\nmonitor\tA\t1x1\t60\tdrawing\t0,0,1,1\n",
+            "run\t100\tdrawing\nmonitor\tA\t1x1\t60\tdrawing\ta.glsl\n",
+            "run\t100\tdrawing\nmonitor\tA\t1x1\t60\tdrawing\t0,0,1\ta.glsl\n",
+            "run\t100\tdrawing\nmonitor\tA\t1x1\t60\tdrawing\t0,0,1,1,1\ta.glsl\n",
+            "run\t100\tdrawing\nmonitor\tA\t1920\t60\tdrawing\t0,0,1,1\ta.glsl\n",
+            "run\t100\tdrawing\nscreen\tA\t1x1\t60\tdrawing\t0,0,1,1\ta.glsl\n",
         ] {
             assert_eq!(State::parse(text), None, "{text:?}");
         }

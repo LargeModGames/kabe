@@ -64,6 +64,12 @@ impl Target {
         self.renderer.set_layers(source.lines, source.pictures);
     }
 
+    /// The part of the picture that no bar of the system covers.
+    #[must_use]
+    pub fn area(&self) -> Area {
+        self.renderer.area()
+    }
+
     /// Sets the part of the picture that no bar of the system covers. The answer says if it
     /// changed.
     pub fn set_area(&mut self, area: Area) -> bool {

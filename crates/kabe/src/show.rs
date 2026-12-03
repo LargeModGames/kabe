@@ -9,6 +9,7 @@ use std::rc::Rc;
 
 use kabe::command::Monitor;
 use kabe::pause::Rules;
+use kabe::render::Area;
 use kabe::settings::Values;
 use kabe::surface::Target;
 use kabe::wallpaper::Wallpaper;
@@ -173,12 +174,13 @@ impl Show {
     }
 
     /// What `kabe state` says about a monitor of this size.
-    pub fn monitor(&self, name: &str, size: [u32; 2], paused: bool) -> Monitor {
+    pub fn monitor(&self, name: &str, size: [u32; 2], paused: bool, free: Area) -> Monitor {
         Monitor {
             name: name.to_string(),
             size,
             fps: self.fps(name).get(),
             paused,
+            free: free.pixels(size).map(|side| side.round() as u32),
             wallpaper: self.wallpaper(name).origin().to_path_buf(),
         }
     }
@@ -366,10 +368,11 @@ mod tests {
         );
         let error = Err("cannot read the settings in nope".to_string());
         assert_eq!(reload("nope"), (error, [false, false], [144, 24], true));
-        let state = show.monitor("DISPLAY2", [1920, 1080], true);
+        let taskbar = Area::inside([1920.0, 1080.0], [0.0, 0.0, 0.0, 48.0]);
+        let state = show.monitor("DISPLAY2", [1920, 1080], true, taskbar);
         assert_eq!(
-            (state.fps, state.paused, state.size),
-            (24, true, [1920, 1080])
+            (state.fps, state.paused, state.size, state.free),
+            (24, true, [1920, 1080], [0, 0, 1920, 1032])
         );
         assert!(state.wallpaper.is_absolute() && state.wallpaper.ends_with("survey-upland"));
     }
