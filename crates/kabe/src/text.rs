@@ -1,0 +1,233 @@
+//! The text layer of a wallpaper: lines of text that kabe draws over the shader.
+
+use std::fmt::{self, Write};
+
+use chrono::{DateTime, Local};
+use glyphon::{
+    Attrs, Buffer, Cache, Color, ColorMode, Family, FontSystem, Metrics, Resolution, Shaping,
+    SwashCache, TextArea, TextAtlas, TextBounds, TextRenderer, Viewport,
+};
+use serde::Deserialize;
+
+/// Which point of a line of text is at its position.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Align {
+    /// The left end.
+    #[default]
+    Left,
+    /// The middle.
+    Centre,
+    /// The right end.
+    Right,
+}
+
+/// One line of text of a wallpaper.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Line {
+    /// The text, with the `%` parts of `strftime` for the local date and time.
+    pub text: String,
+    /// The position of the top of the line, in percent of the picture from its top left.
+    pub at: [f32; 2],
+    /// The height of the line in percent of the shorter side of the picture.
+    pub size: f32,
+    /// The point of the line that is at `at`.
+    pub align: Align,
+    /// The family name of the font. `None` is the sans-serif font of the system.
+    pub font: Option<String>,
+    /// The colour: its red, green and blue.
+    pub colour: [u8; 3],
+}
+
+impl Line {
+    /// The text of the line at the moment `now`.
+    #[must_use]
+    pub fn shown(&self, now: &DateTime<Local>) -> String {
+        let mut shown = String::new();
+        // A part that the moment cannot fill ends the text. It is no panic.
+        let _ = write!(shown, "{}", now.format(&self.text));
+        shown
+    }
+}
+
+/// Says what is wrong with the `%` parts of `text`, if something is.
+pub fn check(text: &str) -> Result<(), String> {
+    let bad = chrono::format::StrftimeItems::new(text)
+        .any(|item| matches!(item, chrono::format::Item::Error));
+    if bad {
+        return Err(format!(
+            "`{text}` has a `%` part that is no part of a date or a time (write `%%` for a \
+             percent sign)"
+        ));
+    }
+    Ok(())
+}
+
+/// Draws the lines of one wallpaper into the pictures of one renderer.
+pub struct Layer {
+    fonts: FontSystem,
+    swash: SwashCache,
+    viewport: Viewport,
+    atlas: TextAtlas,
+    renderer: TextRenderer,
+    /// For each line, the text that its buffer has.
+    buffers: Vec<(String, Buffer)>,
+    /// The size of the picture that the buffers are made for.
+    size: [u32; 2],
+}
+
+impl fmt::Debug for Layer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Layer").finish_non_exhaustive()
+    }
+}
+
+impl Layer {
+    /// A layer for pictures of `format`. It reads the fonts of the system.
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Self {
+        let cache = Cache::new(device);
+        // A shader writes display values, and the text must blend like them.
+        let mode = if format.is_srgb() {
+            ColorMode::Accurate
+        } else {
+            ColorMode::Web
+        };
+        let mut atlas = TextAtlas::with_color_mode(device, queue, &cache, format, mode);
+        let renderer =
+            TextRenderer::new(&mut atlas, device, wgpu::MultisampleState::default(), None);
+        Self {
+            fonts: FontSystem::new(),
+            swash: SwashCache::new(),
+            viewport: Viewport::new(device, &cache),
+            atlas,
+            renderer,
+            buffers: Vec::new(),
+            size: [0, 0],
+        }
+    }
+
+    /// The system has a font to draw with.
+    #[must_use]
+    pub fn has_fonts(&self) -> bool {
+        !self.fonts.db().is_empty()
+    }
+
+    /// Forgets the lines, so that the next [`Layer::prepare`] makes each one again.
+    pub fn reset(&mut self) {
+        self.buffers.clear();
+        self.size = [0, 0];
+    }
+
+    /// Makes `lines` ready for a picture of `size` pixels. It does nothing while no text
+    /// and no size differs.
+    pub fn prepare(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        lines: &[Line],
+        size: [u32; 2],
+    ) -> Result<(), String> {
+        let now = Local::now();
+        let resized = self.size != size;
+        let mut changed = resized;
+        let empty = || (String::new(), Buffer::new_empty(Metrics::new(1.0, 1.0)));
+        self.buffers.resize_with(lines.len(), empty);
+        for (line, (shown, buffer)) in lines.iter().zip(&mut self.buffers) {
+            let text = line.shown(&now);
+            if !resized && *shown == text {
+                continue;
+            }
+            let height = (line.size / 100.0 * size[0].min(size[1]) as f32).max(1.0);
+            buffer.set_metrics(Metrics::new(height, height));
+            let family = line.font.as_deref().map_or(Family::SansSerif, Family::Name);
+            let attrs = Attrs::new().family(family);
+            buffer.set_text(&text, &attrs, Shaping::Advanced, None);
+            buffer.shape_until_scroll(&mut self.fonts, false);
+            *shown = text;
+            changed = true;
+        }
+        if !changed {
+            return Ok(());
+        }
+        self.size = size;
+        let [width, height] = size;
+        self.viewport.update(queue, Resolution { width, height });
+        let areas = lines.iter().zip(&self.buffers).map(|(line, (_, buffer))| {
+            let width = buffer.layout_runs().next().map_or(0.0, |run| run.line_w);
+            let before = match line.align {
+                Align::Left => 0.0,
+                Align::Centre => width / 2.0,
+                Align::Right => width,
+            };
+            let [red, green, blue] = line.colour;
+            TextArea {
+                buffer,
+                left: line.at[0] / 100.0 * size[0] as f32 - before,
+                top: line.at[1] / 100.0 * size[1] as f32,
+                scale: 1.0,
+                bounds: TextBounds::default(),
+                default_color: Color::rgb(red, green, blue),
+                custom_glyphs: &[],
+            }
+        });
+        self.renderer
+            .prepare(
+                device,
+                queue,
+                &mut self.fonts,
+                &mut self.atlas,
+                &self.viewport,
+                areas,
+                &mut self.swash,
+            )
+            .map_err(|e| format!("cannot draw the text: {e}"))?;
+        self.atlas.trim();
+        Ok(())
+    }
+
+    /// Draws the lines of the last [`Layer::prepare`] in `pass`.
+    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) -> Result<(), String> {
+        self.renderer
+            .render(&self.atlas, &self.viewport, pass)
+            .map_err(|e| format!("cannot draw the text: {e}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::TimeZone;
+
+    use super::*;
+
+    fn line(text: &str) -> Line {
+        Line {
+            text: text.to_string(),
+            at: [0.0, 0.0],
+            size: 10.0,
+            align: Align::Left,
+            font: None,
+            colour: [255, 255, 255],
+        }
+    }
+
+    #[test]
+    fn a_line_shows_the_date_and_the_time_of_the_moment() {
+        let moment = Local.with_ymd_and_hms(2026, 12, 3, 9, 5, 7).unwrap();
+        assert_eq!(line("%H:%M").shown(&moment), "09:05");
+        assert_eq!(
+            line("%A %-d %B %Y").shown(&moment),
+            "Thursday 3 December 2026"
+        );
+        assert_eq!(line("kabe 100%%").shown(&moment), "kabe 100%");
+    }
+
+    #[test]
+    fn a_wrong_part_is_an_error_and_never_a_panic() {
+        assert!(check("%H:%M:%S").is_ok());
+        assert!(check("no parts").is_ok());
+        let error = check("50% done").unwrap_err();
+        assert!(error.contains("`50% done`"), "{error}");
+        let moment = Local.with_ymd_and_hms(2026, 12, 3, 9, 5, 7).unwrap();
+        let _ = line("50% done").shown(&moment);
+    }
+}

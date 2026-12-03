@@ -7,6 +7,7 @@ use serde::Deserialize;
 
 use crate::settings::{Values, plain_path};
 use crate::shader::Language;
+use crate::text::{self, Align, Line};
 
 /// The name of the manifest in the folder of a wallpaper.
 pub const FILE: &str = "wallpaper.toml";
@@ -28,6 +29,30 @@ pub struct Manifest {
     /// Named values that the shader reads.
     #[serde(default)]
     pub define: BTreeMap<String, Value>,
+    /// The lines of text that kabe draws over the shader.
+    #[serde(default)]
+    pub text: Vec<Text>,
+}
+
+/// A table `[[text]]`: one line of text over the shader.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Text {
+    /// The text, with the `%` parts of `strftime` for the local date and time.
+    pub text: String,
+    /// The position of the line, in percent of the picture width from the left.
+    pub x: f32,
+    /// The position of the top of the line, in percent of the picture height from the top.
+    pub y: f32,
+    /// The height of the line in percent of the shorter side of the picture.
+    pub size: f32,
+    /// The point of the line that is at `x`.
+    #[serde(default)]
+    pub align: Align,
+    /// The family name of the font.
+    pub font: Option<String>,
+    /// The colour, as `"#rrggbb"` or as the name of a colour of `[define]`.
+    pub colour: String,
 }
 
 /// A value of the `[define]` table.
@@ -68,18 +93,21 @@ impl TryFrom<Raw> for Value {
             Raw::Int(value) => Self::Int(value),
             Raw::Big(value) => return Err(format!("{value} is too large for a shader")),
             Raw::Float(value) => Self::Float(value),
-            Raw::Text(text) => {
-                let digits = text.strip_prefix('#').filter(|digits| {
-                    digits.len() == 6 && digits.bytes().all(|digit| digit.is_ascii_hexdigit())
-                });
-                let colour = digits.and_then(|digits| u32::from_str_radix(digits, 16).ok());
-                let [_, red, green, blue] = colour
-                    .ok_or_else(|| format!("`{text}` is not a colour such as \"#7aa2f7\""))?
-                    .to_be_bytes();
-                Self::Colour([red, green, blue])
-            }
+            Raw::Text(text) => Self::Colour(
+                hex(&text)
+                    .ok_or_else(|| format!("`{text}` is not a colour such as \"#7aa2f7\""))?,
+            ),
         })
     }
+}
+
+/// The colour that `text` is in the form `"#rrggbb"`.
+fn hex(text: &str) -> Option<[u8; 3]> {
+    let digits = text.strip_prefix('#').filter(|digits| {
+        digits.len() == 6 && digits.bytes().all(|digit| digit.is_ascii_hexdigit())
+    })?;
+    let [_, red, green, blue] = u32::from_str_radix(digits, 16).ok()?.to_be_bytes();
+    Some([red, green, blue])
 }
 
 impl Value {
@@ -159,6 +187,28 @@ impl Manifest {
             .map(|(name, value)| (name.clone(), text(value)))
             .collect()
     }
+
+    /// The colour that a `[[text]]` table names: `"#rrggbb"`, or a colour of `[define]`.
+    fn colour(&self, name: &str) -> Option<[u8; 3]> {
+        match self.define.get(name) {
+            Some(Value::Colour(colour)) => Some(*colour),
+            _ => hex(name),
+        }
+    }
+
+    /// The lines of the `[[text]]` tables, with the colours that `[define]` has now.
+    #[must_use]
+    pub fn lines(&self) -> Vec<Line> {
+        let line = |text: &Text| Line {
+            text: text.text.clone(),
+            at: [text.x, text.y],
+            size: text.size,
+            align: text.align,
+            font: text.font.clone(),
+            colour: self.colour(&text.colour).unwrap_or_default(),
+        };
+        self.text.iter().map(line).collect()
+    }
 }
 
 /// Reads the text of a manifest.
@@ -167,6 +217,22 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
     plain_path(&manifest.shader)?;
     for (name, value) in &manifest.define {
         check("[define]", name, *value)?;
+    }
+    for line in &manifest.text {
+        text::check(&line.text).map_err(|e| format!("[[text]]: {e}"))?;
+        let on_picture = |part: f32| (0.0..=100.0).contains(&part);
+        if !on_picture(line.x) || !on_picture(line.y) {
+            return Err("[[text]]: `x` and `y` are from 0 to 100 percent".to_string());
+        }
+        if !on_picture(line.size) || line.size == 0.0 {
+            return Err("[[text]]: `size` is above 0 and at most 100 percent".to_string());
+        }
+        if manifest.colour(&line.colour).is_none() {
+            return Err(format!(
+                "[[text]]: `{}` is not a colour such as \"#7aa2f7\" and not a colour of [define]",
+                line.colour
+            ));
+        }
     }
     Ok(manifest)
 }
@@ -246,6 +312,69 @@ zoom = 1.0
         assert_eq!(manifest.define["mousespeed"], Value::Float(0.25));
         assert_eq!(manifest.define["steps"], Value::Int(20));
         assert_eq!(manifest.define["fast"], Value::Bool(true));
+    }
+
+    #[test]
+    fn a_text_table_is_a_line_with_the_colour_that_it_names() {
+        let text = "\
+shader = \"a.wgsl\"
+[define]
+accent = \"#7aa2f7\"
+[[text]]
+text = \"%H:%M\"
+x = 50
+y = 40.5
+size = 12
+align = \"centre\"
+font = \"Syncopate\"
+colour = \"accent\"
+[[text]]
+text = \"kabe\"
+x = 0
+y = 0
+size = 3
+colour = \"#ffffff\"
+";
+        let mut manifest = parse(text).unwrap();
+        let clock = Line {
+            text: "%H:%M".to_string(),
+            at: [50.0, 40.5],
+            size: 12.0,
+            align: Align::Centre,
+            font: Some("Syncopate".to_string()),
+            colour: [0x7a, 0xa2, 0xf7],
+        };
+        let lines = manifest.lines();
+        assert_eq!(lines[0], clock);
+        assert_eq!(
+            (lines[1].align, lines[1].colour),
+            (Align::Left, [255, 255, 255])
+        );
+
+        // The palette of the settings reaches the text.
+        let values = crate::settings::parse("[values]\naccent = \"#000001\"").unwrap();
+        manifest.apply(None, &values.values);
+        assert_eq!(manifest.lines()[0].colour, [0, 0, 1]);
+    }
+
+    #[test]
+    fn a_text_table_with_a_wrong_value_is_an_error() {
+        let with = |line: &str| {
+            let base = "text = \"a\"\nx = 1\ny = 1\nsize = 1\ncolour = \"#ffffff\"\n";
+            let key = line.split(' ').next().unwrap();
+            let kept: String = base
+                .lines()
+                .filter(|kept| !kept.starts_with(key))
+                .map(|kept| format!("{kept}\n"))
+                .collect();
+            parse(&format!("shader = \"a.wgsl\"\n[[text]]\n{kept}{line}\n")).unwrap_err()
+        };
+        assert!(with("text = \"50% done\"").contains("`%` part"));
+        assert!(with("x = 101").contains("`x` and `y`"));
+        assert!(with("y = -1").contains("`x` and `y`"));
+        assert!(with("size = 0").contains("`size`"));
+        assert!(with("colour = \"accent\"").contains("`accent` is not a colour"));
+        assert!(with("align = \"middle\"").contains("middle"));
     }
 
     #[test]

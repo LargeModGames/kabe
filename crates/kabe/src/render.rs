@@ -4,6 +4,7 @@ use std::fmt;
 use std::num::NonZeroU64;
 
 use crate::shader::{self, Language, ShaderError, Source, Uniforms};
+use crate::text::{Layer, Line};
 
 /// Error returned when creating, updating, or running a renderer fails.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -95,6 +96,9 @@ pub struct Renderer {
     pipeline: wgpu::RenderPipeline,
     uniform_buffer: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
+    lines: Vec<Line>,
+    /// Draws `lines`. A wallpaper with no text has none.
+    layer: Option<Layer>,
 }
 
 impl Renderer {
@@ -141,7 +145,7 @@ impl Renderer {
         });
         let pipeline = create_pipeline(&device, &pipeline_layout, format, source)?;
 
-        Ok(Self {
+        let mut renderer = Self {
             device,
             queue,
             format,
@@ -149,13 +153,27 @@ impl Renderer {
             pipeline,
             uniform_buffer,
             bind_group,
-        })
+            lines: Vec::new(),
+            layer: None,
+        };
+        renderer.set_lines(source.lines);
+        Ok(renderer)
+    }
+
+    fn set_lines(&mut self, lines: &[Line]) {
+        self.lines = lines.to_vec();
+        match &mut self.layer {
+            _ if lines.is_empty() => self.layer = None,
+            Some(layer) => layer.reset(),
+            None => self.layer = Some(Layer::new(&self.device, &self.queue, self.format)),
+        }
     }
 
     /// Replaces the active wallpaper shader after validating the new source.
     pub fn set_shader(&mut self, source: Source<'_>) -> Result<(), RenderError> {
         shader::validate(source)?;
         self.pipeline = create_pipeline(&self.device, &self.pipeline_layout, self.format, source)?;
+        self.set_lines(source.lines);
         Ok(())
     }
 
@@ -166,7 +184,11 @@ impl Renderer {
     }
 
     /// Draws one frame of the active shader into `target` using `uniforms`.
-    pub fn render(&self, target: &wgpu::Texture, uniforms: &Uniforms) -> Result<(), RenderError> {
+    pub fn render(
+        &mut self,
+        target: &wgpu::Texture,
+        uniforms: &Uniforms,
+    ) -> Result<(), RenderError> {
         if target.format() != self.format {
             return Err(RenderError::FormatMismatch {
                 expected: self.format,
@@ -175,6 +197,12 @@ impl Renderer {
         }
         let bytes = shader::pack_uniforms(uniforms);
         self.queue.write_buffer(&self.uniform_buffer, 0, &bytes);
+        if let Some(layer) = &mut self.layer {
+            let size = [target.width(), target.height()];
+            layer
+                .prepare(&self.device, &self.queue, &self.lines, size)
+                .map_err(RenderError::Pipeline)?;
+        }
 
         let view = target.create_view(&wgpu::TextureViewDescriptor::default());
         let mut encoder = self
@@ -202,13 +230,16 @@ impl Renderer {
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.bind_group, &[]);
             pass.draw(0..3, 0..1);
+            if let Some(layer) = &self.layer {
+                layer.draw(&mut pass).map_err(RenderError::Pipeline)?;
+            }
         }
         self.queue.submit([encoder.finish()]);
         Ok(())
     }
 
     /// Draws one frame off screen as RGBA bytes, row by row from the top. Needs [`STILL_FORMAT`].
-    pub fn still(&self, size: [u32; 2], uniforms: &Uniforms) -> Result<Vec<u8>, RenderError> {
+    pub fn still(&mut self, size: [u32; 2], uniforms: &Uniforms) -> Result<Vec<u8>, RenderError> {
         if self.format != STILL_FORMAT {
             return Err(RenderError::FormatMismatch {
                 expected: STILL_FORMAT,
@@ -432,7 +463,7 @@ mod tests {
             return;
         };
         let source = "fn main_image(p: vec2<f32>) -> vec4<f32> { return vec4<f32>(p.x / 4.0, 0.0, kabe.time, 1.0); }";
-        let renderer = Renderer::new(
+        let mut renderer = Renderer::new(
             gpu.device.clone(),
             gpu.queue.clone(),
             STILL_FORMAT,
@@ -472,7 +503,7 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
 }
 ";
         let format = wgpu::TextureFormat::Rgba8Unorm;
-        let renderer = Renderer::new(
+        let mut renderer = Renderer::new(
             gpu.device.clone(),
             gpu.queue.clone(),
             format,
@@ -517,7 +548,7 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
 }
 ";
         let format = wgpu::TextureFormat::Rgba8Unorm;
-        let renderer = Renderer::new(
+        let mut renderer = Renderer::new(
             gpu.device.clone(),
             gpu.queue.clone(),
             format,
@@ -551,7 +582,7 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
     return vec4<f32>(1.0, 0.0, 0.0, 1.0);
 }
 ";
-        let renderer = Renderer::new(
+        let mut renderer = Renderer::new(
             gpu.device.clone(),
             gpu.queue.clone(),
             wgpu::TextureFormat::Rgba8Unorm,
@@ -675,7 +706,7 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
     /// Draws `glsl` into a new texture of `size` and returns its pixels, top row first.
     fn draw_glsl(gpu: &TestGpu, glsl: &str, size: [u32; 2], uniforms: &Uniforms) -> Vec<[u8; 4]> {
         let format = wgpu::TextureFormat::Rgba8Unorm;
-        let renderer = Renderer::new(
+        let mut renderer = Renderer::new(
             gpu.device.clone(),
             gpu.queue.clone(),
             format,
@@ -790,7 +821,7 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
 ";
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let source = Source::wgsl(wgsl);
-        let renderer =
+        let mut renderer =
             Renderer::new(gpu.device.clone(), gpu.queue.clone(), format, source).unwrap();
         assert_eq!(renderer.still([1, 1], &uniforms).unwrap(), [26, 12, 3, 255]);
 
@@ -800,6 +831,54 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
 }
 ";
         assert_eq!(draw_glsl(&gpu, glsl, [1, 1], &uniforms), [[11, 3, 51, 255]]);
+    }
+
+    #[test]
+    fn a_line_of_text_draws_over_the_shader_where_it_is_put() {
+        let Some(gpu) = shared_gpu() else {
+            eprintln!("skipping GPU text test: no compatible adapter found");
+            return;
+        };
+        let black = "fn main_image(p: vec2<f32>) -> vec4<f32> { return vec4<f32>(0.0); }";
+        let line = Line {
+            text: "kabe %%".to_string(),
+            at: [100.0, 50.0],
+            size: 50.0,
+            align: crate::text::Align::Right,
+            font: None,
+            colour: [255, 255, 255],
+        };
+        let source = Source {
+            lines: std::slice::from_ref(&line),
+            ..Source::wgsl(black)
+        };
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let mut renderer =
+            Renderer::new(gpu.device.clone(), gpu.queue.clone(), format, source).unwrap();
+        if !renderer.layer.as_ref().unwrap().has_fonts() {
+            eprintln!("skipping GPU text test: the system has no font");
+            return;
+        }
+        let uniforms = Uniforms {
+            resolution: [64.0, 32.0],
+            mouse: [0.0, 0.0],
+            time: 0.0,
+            delta: 0.0,
+            frame: 0,
+            date: [0.0; 4],
+        };
+        let lit = |pixels: Vec<u8>| -> Vec<bool> {
+            let rows = pixels.as_chunks::<{ 64 * 4 }>().0.iter();
+            rows.map(|row| row.iter().any(|&byte| byte > 128)).collect()
+        };
+        let rows = lit(renderer.still([64, 32], &uniforms).unwrap());
+        assert!(rows[..16].iter().all(|lit| !lit), "{rows:?}");
+        assert!(rows[16..].iter().any(|&lit| lit), "{rows:?}");
+
+        // The same renderer draws a wallpaper with no text after it.
+        renderer.set_shader(Source::wgsl(black)).unwrap();
+        let rows = lit(renderer.still([64, 32], &uniforms).unwrap());
+        assert!(rows.iter().all(|lit| !lit), "{rows:?}");
     }
 
     #[test]

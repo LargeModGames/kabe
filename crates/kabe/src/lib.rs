@@ -11,4 +11,5 @@ pub mod render;
 pub mod settings;
 pub mod shader;
 pub mod surface;
+pub mod text;
 pub mod wallpaper;

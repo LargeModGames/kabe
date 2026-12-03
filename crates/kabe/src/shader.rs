@@ -7,6 +7,8 @@ use std::time::Duration;
 use chrono::{Datelike, Timelike};
 use wgpu::naga;
 
+use crate::text::Line;
+
 /// Language of a wallpaper shader.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Language {
@@ -54,7 +56,7 @@ impl Language {
 }
 
 /// The text of a wallpaper shader and its language.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Source<'a> {
     /// The language of `text`.
     pub language: Language,
@@ -62,6 +64,8 @@ pub struct Source<'a> {
     pub defines: &'a [(String, String)],
     /// The shader as its author wrote it.
     pub text: &'a str,
+    /// The lines of text that kabe draws over the shader.
+    pub lines: &'a [Line],
 }
 
 impl<'a> Source<'a> {
@@ -72,6 +76,7 @@ impl<'a> Source<'a> {
             language: Language::Wgsl,
             defines: &[],
             text,
+            lines: &[],
         }
     }
 
@@ -82,6 +87,7 @@ impl<'a> Source<'a> {
             language: Language::Glsl,
             defines: &[],
             text,
+            lines: &[],
         }
     }
 }

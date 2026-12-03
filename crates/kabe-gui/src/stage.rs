@@ -17,6 +17,7 @@ pub fn key(source: Source<'_>) -> u64 {
     (source.language == Language::Glsl).hash(&mut hasher);
     source.defines.hash(&mut hasher);
     source.text.hash(&mut hasher);
+    format!("{:?}", source.lines).hash(&mut hasher);
     hasher.finish()
 }
 
@@ -78,7 +79,7 @@ impl Stage {
     /// Draws the frame of this moment at `size` pixels, with the pointer at `mouse`. Gives
     /// the texture for the window, or `None` while there is no picture.
     pub fn draw(&mut self, size: [u32; 2], mouse: [f32; 2]) -> Option<TextureId> {
-        let renderer = self.renderer.as_ref()?;
+        let renderer = self.renderer.as_mut()?;
         let size =
             size.map(|side| side.clamp(1, self.render.device.limits().max_texture_dimension_2d));
         let fits = |texture: &wgpu::Texture| [texture.width(), texture.height()] == size;
@@ -241,6 +242,7 @@ mod tests {
             language: Language::Wgsl,
             defines,
             text,
+            lines: &[],
         };
         let base = key(source(&values, "a"));
         assert_eq!(base, key(source(&values, "a")));

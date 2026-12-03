@@ -185,6 +185,38 @@ with parts from 0 to 1. A shader that defines one of these names
 itself gets an error, so take that line out of the shader. In GLSL, `true` and `false`
 work in the code of the shader (`if (fast)`), but not in `#if`: use `1` and `0` there.
 
+### Text over the picture
+
+A table `[[text]]` in `wallpaper.toml` puts one line of text over the shader, such as a
+clock. A wallpaper can have more than one:
+
+```toml
+[[text]]
+text = "%H:%M"         # the local time, in the parts of strftime
+x = 50                 # percent of the picture width, from the left
+y = 36                 # the top of the line, in percent of the picture height
+size = 16              # the height of the line, in percent of the shorter side
+align = "centre"       # the point of the line at x: "left" (default), "centre" or "right"
+colour = "foreground"  # a colour of [define], or a colour such as "#c0caf5"
+
+[[text]]
+text = "%A %-d %B %Y"
+x = 50
+y = 54
+size = 3
+align = "centre"
+font = "Inter"         # the family name of a font of the system
+colour = "#7aa2f7"
+```
+
+`text`, `x`, `y`, `size` and `colour` are needed. The `%` parts in `text` are those of
+`strftime`: `%H:%M:%S` is the time, `%A` the day of the week, `%B` the month, and `%%` a
+percent sign. The names of days and months are English. A colour that names a value of
+`[define]` follows the settings file, so the palette of `[values]` colours the text too.
+Without `font`, and for a font that the system does not have, kabe takes the sans-serif
+font of the system. The text has the render scale of the picture, so it is softer below
+100.
+
 ### The library
 
 A wallpaper folder in the library has a name: the name of its folder. `kabe run`, `kabe

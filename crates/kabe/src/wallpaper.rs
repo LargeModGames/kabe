@@ -7,6 +7,7 @@ use crate::manifest;
 use crate::render::{self, Renderer, STILL_FORMAT};
 use crate::settings::Values;
 use crate::shader::{self, Language, Source, Uniforms, local_date, wrapped_time};
+use crate::text::Line;
 
 /// A wallpaper that is read and checked: its shader text and the values of its manifest.
 pub struct Wallpaper {
@@ -15,6 +16,7 @@ pub struct Wallpaper {
     language: Language,
     text: String,
     defines: Vec<(String, String)>,
+    lines: Vec<Line>,
     notes: Vec<String>,
 }
 
@@ -51,13 +53,16 @@ impl Wallpaper {
         })?;
         let text =
             std::fs::read_to_string(&shader).map_err(|e| format!("cannot read {name}: {e}"))?;
-        let defines = manifest.map(|m| m.values(language)).unwrap_or_default();
+        let (defines, lines) = manifest
+            .map(|m| (m.values(language), m.lines()))
+            .unwrap_or_default();
         let wallpaper = Self {
             origin,
             shader,
             language,
             text,
             defines,
+            lines,
             notes,
         };
         shader::validate(wallpaper.source())
@@ -86,6 +91,7 @@ impl Wallpaper {
             language: self.language,
             defines: &self.defines,
             text: &self.text,
+            lines: &self.lines,
         }
     }
 
@@ -109,7 +115,7 @@ impl Wallpaper {
         size: [u32; 2],
         time: u32,
     ) -> Result<Vec<u8>, String> {
-        let renderer = Renderer::new(device, queue, STILL_FORMAT, self.source())
+        let mut renderer = Renderer::new(device, queue, STILL_FORMAT, self.source())
             .map_err(|e| format!("{}: {e}", self.shader.display()))?;
         let [width, height] = size.map(|side| side as f32);
         // The frame of a run that draws 60 frames per second, with the pointer in the centre.

@@ -58,3 +58,5 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
   battery power.
 - `kabe.date` in WGSL and `iDate` in GLSL give a shader the local date and time: the year,
   the month, the day and the seconds since midnight.
+- A table `[[text]]` in `wallpaper.toml` draws a line of text over the shader, with the
+  local date and time in it: a clock or a date on each wallpaper.
