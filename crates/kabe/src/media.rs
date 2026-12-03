@@ -19,7 +19,8 @@ pub struct Media {
     pub position: f32,
     /// How long the track is, in seconds. It is 0 when the player does not say.
     pub length: f32,
-    /// The address of the cover of the track: a `file://` or an `https://` address.
+    /// The address of the cover of the track: a `file://` or an `https://` address. It is
+    /// empty on Windows, where the cover comes from the media session itself.
     pub art: String,
 }
 
@@ -99,9 +100,12 @@ static SEEN: Mutex<Option<(Media, Instant)>> = Mutex::new(None);
 pub fn now() -> Media {
     static START: Once = Once::new();
     START.call_once(|| {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         {
+            #[cfg(target_os = "linux")]
             std::thread::spawn(mpris::watch);
+            #[cfg(windows)]
+            std::thread::spawn(smtc::watch);
             // The first look takes a moment. A still has one frame only, so wait for it.
             let limit = Instant::now() + Duration::from_millis(500);
             while SEEN.lock().is_ok_and(|seen| seen.is_none()) && Instant::now() < limit {
@@ -133,7 +137,7 @@ pub fn cover() -> Option<Arc<Cover>> {
     let _ = now();
     FIRST.call_once(|| {
         // A still has one frame only, so give the first cover a moment to load.
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         {
             let limit = Instant::now() + Duration::from_millis(1500);
             while COVER.lock().is_ok_and(|cover| cover.is_none()) && Instant::now() < limit {
@@ -157,11 +161,32 @@ fn ahead(media: &Media, elapsed: Duration) -> Media {
     media
 }
 
+/// A cover is at most this wide and this high. A larger one is made smaller.
+const COVER_SIDE: u32 = 512;
+
+/// A cover file is at most this large.
+const COVER_BYTES: u64 = 16 << 20;
+
+fn see(media: Media) {
+    let mut seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
+    *seen = Some((media, Instant::now()));
+}
+
+/// The cover in the bytes of a JPEG, PNG or WebP file.
+fn decoded(bytes: &[u8]) -> Option<Cover> {
+    let picture = image::load_from_memory(bytes).ok()?;
+    let picture = picture.thumbnail(COVER_SIDE, COVER_SIDE).into_rgba8();
+    Some(Cover {
+        size: [picture.width(), picture.height()],
+        pixels: picture.into_raw(),
+    })
+}
+
 /// The reader of Linux: the players on the session bus (MPRIS).
 #[cfg(target_os = "linux")]
 mod mpris {
     use std::collections::HashMap;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use zbus::{Connection, OwnedVariant, Variant};
 
@@ -169,15 +194,9 @@ mod mpris {
     use std::sync::atomic::Ordering;
     use std::sync::{Arc, PoisonError};
 
-    use super::{COVER, Cover, Media, SEEN, WANT_COVER};
+    use super::{COVER, COVER_BYTES, Cover, Media, WANT_COVER, decoded, see};
 
     const PLAYER: &str = "org.mpris.MediaPlayer2.";
-
-    /// A cover is at most this wide and this high. A larger one is made smaller.
-    const COVER_SIDE: u32 = 512;
-
-    /// A cover file is at most this large.
-    const COVER_BYTES: u64 = 16 << 20;
 
     /// Looks at the players once a second, for as long as the program runs.
     pub fn watch() {
@@ -222,12 +241,7 @@ mod mpris {
             }
             _ => return None,
         };
-        let picture = image::load_from_memory(&bytes).ok()?;
-        let picture = picture.thumbnail(COVER_SIDE, COVER_SIDE).into_rgba8();
-        Some(Cover {
-            size: [picture.width(), picture.height()],
-            pixels: picture.into_raw(),
-        })
+        decoded(&bytes)
     }
 
     /// The path of a `file://` address: each `%41` is the byte that it names.
@@ -249,13 +263,6 @@ mod mpris {
             }
         }
         std::ffi::OsString::from_vec(bytes).into()
-    }
-
-    fn see(media: Media) {
-        let mut seen = SEEN
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *seen = Some((media, Instant::now()));
     }
 
     /// The player that plays, or else the first one that has a track.
@@ -387,6 +394,146 @@ mod mpris {
             assert_eq!(path("/tmp/a%20b%C3%A9.png"), "/tmp/a b\u{e9}.png");
             assert_eq!(path("/tmp/100%.png"), "/tmp/100%.png");
             assert_eq!(path("/tmp/%zz%4"), "/tmp/%zz%4");
+        }
+    }
+}
+
+/// The reader of Windows: the media sessions of the system, the players that the media
+/// controls of Windows show.
+#[cfg(windows)]
+mod smtc {
+    use std::sync::atomic::Ordering;
+    use std::sync::{Arc, PoisonError};
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    use windows::Media::Control::{
+        GlobalSystemMediaTransportControlsSession as Session,
+        GlobalSystemMediaTransportControlsSessionManager as Manager,
+        GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status,
+    };
+    use windows::Storage::Streams::{DataReader, IRandomAccessStreamReference};
+    use windows::core::Result;
+
+    use super::{COVER, COVER_BYTES, Cover, Media, WANT_COVER, ahead, decoded, see};
+
+    /// Windows counts time in steps of 100 ns, from the year 1601.
+    const STEPS_PER_SECOND: i64 = 10_000_000;
+
+    /// The seconds from the start of 1601 to the start of 1970.
+    const SECONDS_TO_1970: i64 = 11_644_473_600;
+
+    /// Looks at the sessions once a second, for as long as the program runs.
+    pub fn watch() {
+        // The track whose cover is loaded, and if its session gave a cover then.
+        let mut loaded = None;
+        loop {
+            if let Ok(manager) = Manager::RequestAsync().and_then(|request| request.join()) {
+                while let Ok((media, thumbnail)) = read(&manager) {
+                    let track = (
+                        media.title.clone(),
+                        media.artist.clone(),
+                        media.album.clone(),
+                        thumbnail.is_some(),
+                    );
+                    see(media);
+                    if WANT_COVER.load(Ordering::Relaxed) && loaded.as_ref() != Some(&track) {
+                        // The old cover stays on the screen while the new one loads.
+                        let cover = thumbnail.and_then(|thumbnail| load(&thumbnail));
+                        let cover = cover.map(Arc::new);
+                        *COVER.lock().unwrap_or_else(PoisonError::into_inner) = Some(cover);
+                        loaded = Some(track);
+                    }
+                    std::thread::sleep(Duration::from_secs(1));
+                }
+            }
+            // No session manager, or it went away.
+            see(Media::default());
+            std::thread::sleep(Duration::from_secs(5));
+        }
+    }
+
+    /// The session that plays, or else the first one that has a track, with its cover.
+    fn read(manager: &Manager) -> Result<(Media, Option<IRandomAccessStreamReference>)> {
+        let mut paused = None;
+        for session in &manager.GetSessions()? {
+            // A session that ends between two calls is no error of the manager.
+            let Ok(found) = media(&session) else {
+                continue;
+            };
+            if found.0.playing {
+                return Ok(found);
+            }
+            if paused.is_none() && !found.0.title.is_empty() {
+                paused = Some(found);
+            }
+        }
+        Ok(paused.unwrap_or_default())
+    }
+
+    /// What one session plays, and its cover.
+    fn media(session: &Session) -> Result<(Media, Option<IRandomAccessStreamReference>)> {
+        let properties = session.TryGetMediaPropertiesAsync()?.join()?;
+        let timeline = session.GetTimelineProperties()?;
+        let start = timeline.StartTime()?.Duration;
+        let seconds = |steps: i64| (steps - start) as f32 / STEPS_PER_SECOND as f32;
+        let media = Media {
+            title: properties.Title()?.to_string(),
+            artist: properties.Artist()?.to_string(),
+            album: properties.AlbumTitle()?.to_string(),
+            playing: session.GetPlaybackInfo()?.PlaybackStatus()? == Status::Playing,
+            position: seconds(timeline.Position()?.Duration),
+            length: seconds(timeline.EndTime()?.Duration).max(0.0),
+            art: String::new(),
+        };
+        // The position is that of the moment when the player last said it.
+        let updated = timeline.LastUpdatedTime()?.UniversalTime;
+        let media = ahead(&media, since(updated, now()));
+        Ok((media, properties.Thumbnail().ok()))
+    }
+
+    /// The time of Windows at this moment.
+    fn now() -> i64 {
+        let unix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default();
+        let steps = i64::try_from(unix.as_nanos() / 100).unwrap_or(i64::MAX);
+        steps.saturating_add(SECONDS_TO_1970 * STEPS_PER_SECOND)
+    }
+
+    /// The time from `updated` to `now`, two times of Windows. A player that gives no time
+    /// gives 0.
+    pub fn since(updated: i64, now: i64) -> Duration {
+        if updated <= 0 {
+            return Duration::ZERO;
+        }
+        let steps = u64::try_from(now.saturating_sub(updated)).unwrap_or(0);
+        Duration::from_nanos(steps.saturating_mul(100))
+    }
+
+    /// The cover in a thumbnail of a session.
+    fn load(thumbnail: &IRandomAccessStreamReference) -> Option<Cover> {
+        let stream = thumbnail.OpenReadAsync().ok()?.join().ok()?;
+        let size = u32::try_from(stream.Size().ok()?.min(COVER_BYTES)).ok()?;
+        let reader = DataReader::CreateDataReader(&stream).ok()?;
+        let read = reader.LoadAsync(size).ok()?.join().ok()?;
+        let mut bytes = vec![0; read as usize];
+        reader.ReadBytes(&mut bytes).ok()?;
+        decoded(&bytes)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn the_time_since_an_update_counts_from_the_player() {
+            let second = STEPS_PER_SECOND;
+            assert_eq!(since(5 * second, 7 * second), Duration::from_secs(2));
+            assert_eq!(since(0, 7 * second), Duration::ZERO);
+            assert_eq!(since(9 * second, 7 * second), Duration::ZERO);
+            // 2026-01-01 in the time of Windows, as `DateTime` gives it.
+            let year = 134_116_992_000_000_000;
+            assert!(now() > year);
         }
     }
 }

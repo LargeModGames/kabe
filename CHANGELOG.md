@@ -65,6 +65,8 @@
 - A table `[[picture]]` in `wallpaper.toml` draws the cover of the playing track over the
   shader. kabe reads it from a file, or downloads it when the player names an address of
   the web. "Head-Up Display: Core" shows it.
+- On Windows kabe reads the playing track and its cover from the media sessions of the
+  system, the players that the media controls of Windows show.
 
 
 All notable changes to this project are documented in this file. The format is based

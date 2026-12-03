@@ -230,11 +230,11 @@ colour = "accent"
 
 The parts are `{media.title}`, `{media.artist}`, `{media.album}`, `{media.position}` and
 `{media.length}`. The last two are times such as `1:05`. A line with such a part is empty
-while no player has a track. kabe reads the track from the media players of the system
-(MPRIS on the session bus), so each player that shows itself there works: spotatui, a
-browser, mpv with its MPRIS plugin. When more than one player runs, kabe takes the one
-that plays. kabe looks once a second, and only when a wallpaper shows the track. On
-Windows these parts are empty for now.
+while no player has a track. kabe reads the track from the media players of the system:
+on Linux the players on the session bus (MPRIS), such as spotatui, a browser or mpv with
+its MPRIS plugin, and on Windows the players that the media controls of Windows show. When
+more than one player runs, kabe takes the one that plays. kabe looks once a second, and
+only when a wallpaper shows the track.
 
 A table `[[picture]]` puts the cover of the playing track over the shader, under the text:
 
@@ -250,10 +250,11 @@ round = 8              # how round the corners are: 0 (default) is a square, 100
 
 `picture`, `x`, `y` and `size` are needed. The cover is a square: kabe takes the middle of
 a cover that is not one. It is not there while no player has a track, and while the player
-names no cover or kabe cannot load it. A player names its cover as a file or as an address
-of the web. For an address of the web, kabe downloads the cover: this is the only time that
-`kabe` uses the network, and it does so only for a wallpaper with such a table, one time
-for each track. The covers work for JPEG, PNG and WebP.
+names no cover or kabe cannot load it. On Linux a player names its cover as a file or as an
+address of the web. For an address of the web, kabe downloads the cover: this is the only
+time that `kabe` uses the network, and it does so only for a wallpaper with such a table,
+one time for each track. On Windows the media session gives the cover itself, with no
+download. The covers work for JPEG, PNG and WebP.
 
 ### The library
 
