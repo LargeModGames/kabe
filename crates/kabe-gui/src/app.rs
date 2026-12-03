@@ -19,6 +19,7 @@ use kabe::wallpaper::Wallpaper;
 
 use crate::catalog::{self, Entry, Source};
 use crate::draft::Draft;
+use crate::ending;
 use crate::link::{self, Link};
 use crate::login;
 use crate::look::Look;
@@ -110,6 +111,10 @@ pub struct App {
     /// kabe starts at login: as the switch says, and as the system had it at the start.
     login: bool,
     login_was: bool,
+    /// A double click on a package opens kabe: as the switch says, and as the system had it
+    /// at the start.
+    opens: bool,
+    opens_was: bool,
     /// The Editor and the wallpaper that is open in it.
     editor: editor::Editor,
     /// The file dialog of "Add wallpaper", while it is open.
@@ -205,6 +210,8 @@ impl App {
             runner: None,
             login: false,
             login_was: false,
+            opens: false,
+            opens_was: false,
             editor: editor::Editor::new(),
             adding: None,
             done: false,
@@ -213,6 +220,8 @@ impl App {
         };
         app.login = login::enabled();
         app.login_was = app.login;
+        app.opens = ending::enabled();
+        app.opens_was = app.opens;
         app.refresh();
         app.restage();
         if let Some(package) = package {
@@ -592,6 +601,12 @@ impl App {
         if keep
             && self.login != self.login_was
             && let Err(error) = login::set(self.login)
+        {
+            eprintln!("kabe-gui: {error}");
+        }
+        if keep
+            && self.opens != self.opens_was
+            && let Err(error) = ending::set(self.opens)
         {
             eprintln!("kabe-gui: {error}");
         }

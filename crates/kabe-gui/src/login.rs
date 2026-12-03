@@ -12,7 +12,7 @@ const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 
 /// Runs `reg.exe` with no console window. The result says if it ended well.
 #[cfg(windows)]
-fn reg(arguments: &[&str]) -> Result<bool, String> {
+pub(crate) fn reg(arguments: &[&str]) -> Result<bool, String> {
     use std::os::windows::process::CommandExt;
     let mut command = std::process::Command::new("reg");
     // CREATE_NO_WINDOW: reg.exe is a console program.
@@ -102,19 +102,25 @@ pub fn command() -> Result<String, String> {
     Ok(run_command(&crate::runner::renderer()?))
 }
 
-/// The command that starts a run with the renderer at this path: the path in quotes, then
-/// `run`.
+/// The path of a program in quotes, as a desktop file has it.
 #[cfg(not(windows))]
-fn run_command(renderer: &Path) -> String {
+pub(crate) fn quoted(program: &Path) -> String {
     let mut quoted = String::new();
-    for letter in renderer.to_string_lossy().chars() {
+    for letter in program.to_string_lossy().chars() {
         // The signs that a desktop file reads inside quotes.
         if matches!(letter, '"' | '`' | '$' | '\\') {
             quoted.push('\\');
         }
         quoted.push(letter);
     }
-    format!("\"{quoted}\" run")
+    format!("\"{quoted}\"")
+}
+
+/// The command that starts a run with the renderer at this path: the path in quotes, then
+/// `run`.
+#[cfg(not(windows))]
+fn run_command(renderer: &Path) -> String {
+    format!("{} run", quoted(renderer))
 }
 
 #[cfg(all(test, not(windows)))]

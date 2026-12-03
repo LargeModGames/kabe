@@ -7,6 +7,7 @@ mod app;
 mod catalog;
 mod draft;
 mod edit;
+mod ending;
 mod link;
 mod login;
 mod look;

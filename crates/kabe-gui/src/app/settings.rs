@@ -279,6 +279,15 @@ impl App {
             widgets::text(ui, &format!("exec-once = {command}"), mono(12.0), look.dim);
             ui.add_space(8.0);
         }
+        self.package_row(ui, look);
+    }
+
+    /// The switch for the ending `.kabe`. It takes effect at OK, like the settings.
+    fn package_row(&mut self, ui: &mut Ui, look: &Look) {
+        row(ui, look, false, "Open .kabe files with kabe", |ui| {
+            widgets::switch(ui, look, &mut self.opens, "Open .kabe files with kabe");
+            note(ui, look, if self.opens { "On" } else { "Off" });
+        });
     }
 
     /// The palette: one colour of each name for each wallpaper that reads it.
