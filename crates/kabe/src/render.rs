@@ -107,6 +107,62 @@ pub struct Renderer {
     pictures: Vec<Picture>,
     /// Draws `pictures`. A wallpaper with no picture has none.
     picture_layer: Option<picture::Layer>,
+    area: Area,
+}
+
+/// The part of the picture that no bar of the system covers, such as the taskbar: left, top,
+/// right and bottom as fractions of the picture, from its top left.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Area(pub [f32; 4]);
+
+impl Area {
+    /// The whole picture.
+    pub const WHOLE: Self = Self([0.0, 0.0, 1.0, 1.0]);
+
+    /// The area of a picture of `size` pixels when bars cover `inset` of its sides: left,
+    /// top, right and bottom, in the units of `size`.
+    #[must_use]
+    pub fn inside(size: [f32; 2], inset: [f32; 4]) -> Self {
+        let [width, height] = size.map(|side| side.max(1.0));
+        let [left, top, right, bottom] = inset;
+        let area = Self([
+            left / width,
+            top / height,
+            1.0 - right / width,
+            1.0 - bottom / height,
+        ]);
+        let [left, top, right, bottom] = area.0;
+        // A bar that leaves no room, or a wrong number, leaves the whole picture.
+        let fits = area.0.iter().all(|part| (0.0..=1.0).contains(part));
+        if fits && left < right && top < bottom {
+            area
+        } else {
+            Self::WHOLE
+        }
+    }
+
+    /// The area in the pixels of a picture of `size`: left, top, right and bottom.
+    #[must_use]
+    pub fn pixels(self, size: [u32; 2]) -> [f32; 4] {
+        let [width, height] = size.map(|side| side as f32);
+        let [left, top, right, bottom] = self.0;
+        [left * width, top * height, right * width, bottom * height]
+    }
+}
+
+/// The point at `at`, in percent of `area` in pixels (left, top, right, bottom).
+pub(crate) fn point(area: [f32; 4], at: [f32; 2]) -> [f32; 2] {
+    let [left, top, right, bottom] = area;
+    [
+        left + at[0] / 100.0 * (right - left),
+        top + at[1] / 100.0 * (bottom - top),
+    ]
+}
+
+/// `percent` of the shorter side of `area` in pixels, at least one pixel.
+pub(crate) fn part(area: [f32; 4], percent: f32) -> f32 {
+    let [left, top, right, bottom] = area;
+    (percent / 100.0 * (right - left).min(bottom - top)).max(1.0)
 }
 
 impl Renderer {
@@ -166,6 +222,7 @@ impl Renderer {
             layer: None,
             pictures: Vec::new(),
             picture_layer: None,
+            area: Area::WHOLE,
         };
         renderer.set_lines(source.lines);
         renderer.set_pictures(source.pictures);
@@ -195,6 +252,12 @@ impl Renderer {
         self.set_lines(source.lines);
         self.set_pictures(source.pictures);
         Ok(())
+    }
+
+    /// Sets the part of the picture that no bar of the system covers. Text, pictures and
+    /// `kabe.area` count in it.
+    pub fn set_area(&mut self, area: Area) {
+        self.area = area;
     }
 
     /// Returns the texture format this renderer was created for.
@@ -235,15 +298,16 @@ impl Renderer {
         } else {
             [0.0; 4]
         };
-        let bytes = shader::pack_uniforms(uniforms, media);
-        self.queue.write_buffer(&self.uniform_buffer, 0, &bytes);
         let size = [target.width(), target.height()];
+        let area = self.area.pixels(size);
+        let bytes = shader::pack_uniforms(uniforms, media, area);
+        self.queue.write_buffer(&self.uniform_buffer, 0, &bytes);
         if let Some(layer) = &mut self.picture_layer {
-            layer.prepare(&self.device, &self.queue, &self.pictures, size, cover);
+            layer.prepare(&self.device, &self.queue, &self.pictures, size, area, cover);
         }
         if let Some(layer) = &mut self.layer {
             layer
-                .prepare(&self.device, &self.queue, &self.lines, size)
+                .prepare(&self.device, &self.queue, &self.lines, size, area)
                 .map_err(RenderError::Pipeline)?;
         }
 
@@ -459,6 +523,28 @@ mod tests {
     use std::sync::{Mutex, MutexGuard, OnceLock};
 
     use super::*;
+
+    #[test]
+    fn the_area_leaves_out_the_bars_and_text_counts_in_it() {
+        // A taskbar of 48 pixels at the bottom of 1920x1080, and a bar of 35 at the top.
+        let taskbar = Area::inside([1920.0, 1080.0], [0.0, 0.0, 0.0, 48.0]);
+        assert_eq!(taskbar.pixels([1920, 1080]), [0.0, 0.0, 1920.0, 1032.0]);
+        // At a render scale of 50 the area is the same part of the smaller picture.
+        assert_eq!(taskbar.pixels([960, 540]), [0.0, 0.0, 960.0, 516.0]);
+        let bar = Area::inside([1920.0, 1080.0], [0.0, 35.0, 0.0, 0.0]).pixels([1920, 1080]);
+        assert_eq!(point(bar, [0.0, 0.0]), [0.0, 35.0]);
+        assert_eq!(point(bar, [50.0, 100.0]), [960.0, 1080.0]);
+        assert_eq!(part(bar, 10.0), 104.5);
+        // A bar that fills the monitor, or a bar larger than it, leaves the whole picture.
+        assert_eq!(
+            Area::inside([100.0, 100.0], [0.0, 60.0, 0.0, 40.0]),
+            Area::WHOLE
+        );
+        assert_eq!(
+            Area::inside([100.0, 100.0], [-5.0, 0.0, 0.0, 0.0]),
+            Area::WHOLE
+        );
+    }
 
     struct TestGpu {
         device: wgpu::Device,

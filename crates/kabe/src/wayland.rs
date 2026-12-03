@@ -14,6 +14,7 @@ use kabe::command::{self, Command, ERROR, State};
 use kabe::pacing::Pacer;
 use kabe::pause::{OnBattery, Paused, Rules};
 use kabe::power;
+use kabe::render::Area;
 use kabe::shader::{Uniforms, local_date, wrapped_time};
 use kabe::surface::{FULL_SCALE, Target, scaled};
 use smithay_client_toolkit::compositor::{CompositorHandler, CompositorState, FrameCallbackData};
@@ -59,6 +60,9 @@ const PROBE: Duration = Duration::from_millis(500);
 
 /// The time between two reads of the power source.
 const POWER_POLL: Duration = Duration::from_secs(2);
+
+/// The time between two reads of the edges that the bars of the compositor keep.
+const AREA_POLL: Duration = Duration::from_secs(2);
 
 /// One output: its layer surface, the target on that surface and its frame limit.
 struct Output {
@@ -141,6 +145,8 @@ struct App {
     watches_power: bool,
     /// A `pause` command stops each output until a `resume` command.
     user_pause: bool,
+    /// The next read of the edges that the bars keep.
+    next_area: Instant,
     start: Instant,
     outputs: Vec<Output>,
     /// Set by `kabe restore`.
@@ -272,6 +278,18 @@ impl App {
 
     /// Draws each output whose compositor is ready and whose deadline has passed.
     fn draw(&mut self, qh: &QueueHandle<Self>, now: Instant) -> Result<(), String> {
+        if now >= self.next_area {
+            self.next_area = now + AREA_POLL;
+            let reserved = hyprland_reserved();
+            for output in &mut self.outputs {
+                let edges = reserved.iter().find(|(name, _)| *name == output.name);
+                let inset = edges.map_or([0.0; 4], |(_, edges)| *edges);
+                let free = Area::inside(output.size.map(|side| side as f32), inset);
+                if let Some(target) = &mut output.target {
+                    target.set_area(free);
+                }
+            }
+        }
         for output in &mut self.outputs {
             let rules = Rules {
                 fps: output.fps,
@@ -493,6 +511,8 @@ impl LayerShellHandler for App {
         };
         let (width, height) = configure.new_size;
         self.outputs[index].size = [width.max(1), height.max(1)];
+        // The area of the new size is read before the next frame.
+        self.next_area = Instant::now();
         self.outputs[index].stale = true;
         if let Some(viewport) = &self.outputs[index].viewport {
             viewport.set_destination(width.max(1) as i32, height.max(1) as i32);
@@ -643,6 +663,50 @@ impl ProvidesRegistryState for App {
 delegate_registry!(App);
 delegate_dispatch2!(App);
 
+/// The edges that the bars of Hyprland keep on each output, by the name of the output: left,
+/// top, right and bottom in surface units. It is empty on another compositor.
+fn hyprland_reserved() -> Vec<(String, [f32; 4])> {
+    let (Some(runtime), Some(instance)) = (
+        std::env::var_os("XDG_RUNTIME_DIR"),
+        std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE"),
+    ) else {
+        return Vec::new();
+    };
+    let path = Path::new(&runtime)
+        .join("hypr")
+        .join(instance)
+        .join(".socket.sock");
+    let Ok(mut socket) = UnixStream::connect(path) else {
+        return Vec::new();
+    };
+    let _ = socket.set_read_timeout(Some(Duration::from_millis(200)));
+    let mut answer = String::new();
+    if socket.write_all(b"monitors").is_err() || socket.read_to_string(&mut answer).is_err() {
+        return Vec::new();
+    }
+    reserved(&answer)
+}
+
+/// The reserved edges in the answer of Hyprland to `monitors`.
+fn reserved(answer: &str) -> Vec<(String, [f32; 4])> {
+    let mut found = Vec::new();
+    let mut name = None;
+    for line in answer.lines() {
+        if let Some(rest) = line.strip_prefix("Monitor ") {
+            name = rest.split_whitespace().next();
+        } else if let (Some(name), Some(numbers)) = (name, line.trim().strip_prefix("reserved:")) {
+            let numbers = numbers.split_whitespace().map(str::parse);
+            if let Ok(Ok(edges)) = numbers
+                .collect::<Result<Vec<f32>, _>>()
+                .map(<[f32; 4]>::try_from)
+            {
+                found.push((name.to_string(), edges));
+            }
+        }
+    }
+    found
+}
+
 /// Draws `source` on each output until `kabe restore` or `end`.
 pub fn run(
     show: Show,
@@ -699,6 +763,7 @@ pub fn run(
         events: event_loop.handle(),
         watches_power: false,
         user_pause: false,
+        next_area: Instant::now(),
         start: Instant::now(),
         outputs: Vec::new(),
         stop: false,
@@ -790,4 +855,33 @@ fn on_battery() -> bool {
         return power::on_battery(Path::new(&supplies));
     }
     power::on_battery(Path::new(power::SUPPLIES))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_reserved_edges_of_each_monitor_are_read() {
+        let answer = "Monitor eDP-1 (ID 0):
+	1920x1080@59.99700 at 0x0
+	reserved: 0 35 0 0
+            	scale: 1
+
+Monitor DP-1 (ID 1):
+	reserved: 0 0 0 48
+
+            Monitor HEADLESS-2 (ID 2):
+	reserved: 1 2
+";
+        let found = reserved(answer);
+        assert_eq!(
+            found,
+            [
+                ("eDP-1".to_string(), [0.0, 35.0, 0.0, 0.0]),
+                ("DP-1".to_string(), [0.0, 0.0, 0.0, 48.0]),
+            ]
+        );
+        assert!(reserved("").is_empty());
+    }
 }

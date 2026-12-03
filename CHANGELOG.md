@@ -67,6 +67,9 @@
   the web. "Head-Up Display: Core" shows it.
 - On Windows kabe reads the playing track and its cover from the media sessions of the
   system, the players that the media controls of Windows show.
+- Text, pictures and the new `kabe.area` (`iArea` in GLSL) keep clear of the taskbar on
+  Windows and of the bars on Hyprland. "Head-Up Display: Core" draws its corners and its
+  rings in that free part.
 
 
 All notable changes to this project are documented in this file. The format is based

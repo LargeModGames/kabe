@@ -4,6 +4,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::media::Cover;
+use crate::render::{part, point};
 use crate::text::Align;
 
 /// One picture of a wallpaper: the cover of the playing track in a square.
@@ -20,15 +21,16 @@ pub struct Picture {
 }
 
 impl Picture {
-    /// The square on a picture of `size` pixels: its left, its top and its side.
-    fn square(&self, size: [u32; 2]) -> [f32; 3] {
-        let side = (self.size / 100.0 * size[0].min(size[1]) as f32).max(1.0);
+    /// The square in `area` of a picture (pixels: left, top, right, bottom): its left, its
+    /// top and its side.
+    fn square(&self, area: [f32; 4]) -> [f32; 3] {
+        let side = part(area, self.size);
         let before = match self.align {
             Align::Left => 0.0,
             Align::Centre => side / 2.0,
             Align::Right => side,
         };
-        let [x, y] = [0, 1].map(|axis| self.at[axis] / 100.0 * size[axis] as f32);
+        let [x, y] = point(area, self.at);
         [x - before, y, side]
     }
 }
@@ -68,6 +70,9 @@ fn picture_fs(corner: Corner) -> @location(0) vec4<f32> {
 }
 ";
 
+/// The size of a picture in pixels, and the area in it (left, top, right, bottom).
+type Place = ([u32; 2], [f32; 4]);
+
 /// Byte size of `struct Square`.
 const SQUARE_SIZE: u64 = 32;
 
@@ -78,8 +83,8 @@ pub struct Layer {
     sampler: wgpu::Sampler,
     /// One group for each picture. It is empty while there is no cover.
     squares: Vec<wgpu::BindGroup>,
-    /// The cover and the size of the picture that `squares` are made for.
-    made_for: Option<(Option<Arc<Cover>>, [u32; 2])>,
+    /// The cover, the size of the picture and the area that `squares` are made for.
+    made_for: Option<(Option<Arc<Cover>>, Place)>,
 }
 
 impl fmt::Debug for Layer {
@@ -182,14 +187,15 @@ impl Layer {
         }
     }
 
-    /// Makes `pictures` ready for a picture of `size` pixels that shows `cover`. It does
-    /// nothing while the cover and the size are the same.
+    /// Makes `pictures` ready for a picture of `size` pixels that shows `cover`, placed in
+    /// `area` of it. It does nothing while the cover, the size and the area are the same.
     pub fn prepare(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         pictures: &[Picture],
         size: [u32; 2],
+        area: [f32; 4],
         cover: Option<Arc<Cover>>,
     ) {
         let same_cover = |made: &Option<Arc<Cover>>| match (made, &cover) {
@@ -197,12 +203,12 @@ impl Layer {
             (None, None) => true,
             _ => false,
         };
-        if matches!(&self.made_for, Some((made, at)) if same_cover(made) && *at == size) {
+        if matches!(&self.made_for, Some((made, at)) if same_cover(made) && *at == (size, area)) {
             return;
         }
         self.squares.clear();
         if let Some(cover) = &cover {
-            let squares = pictures.iter().map(|picture| picture.square(size));
+            let squares = pictures.iter().map(|picture| picture.square(area));
             // The cover in the pixels of the largest square, so that no square shrinks it much.
             let largest = squares
                 .clone()
@@ -241,7 +247,7 @@ impl Layer {
             };
             self.squares = pictures.iter().zip(squares).map(group).collect();
         }
-        self.made_for = Some((cover, size));
+        self.made_for = Some((cover, (size, area)));
     }
 
     /// Draws the pictures of the last [`Layer::prepare`] in `pass`.
@@ -310,11 +316,13 @@ mod tests {
             align,
             round: 0.0,
         };
-        assert_eq!(picture(Align::Left).square([200, 100]), [100.0, 10.0, 10.0]);
-        assert_eq!(
-            picture(Align::Centre).square([200, 100]),
-            [95.0, 10.0, 10.0]
-        );
-        assert_eq!(picture(Align::Right).square([100, 200]), [40.0, 20.0, 10.0]);
+        let wide = [0.0, 0.0, 200.0, 100.0];
+        assert_eq!(picture(Align::Left).square(wide), [100.0, 10.0, 10.0]);
+        assert_eq!(picture(Align::Centre).square(wide), [95.0, 10.0, 10.0]);
+        let tall = [0.0, 0.0, 100.0, 200.0];
+        assert_eq!(picture(Align::Right).square(tall), [40.0, 20.0, 10.0]);
+        // A bar of 40 pixels at the top: the square counts in the area under it.
+        let under_bar = [0.0, 40.0, 200.0, 140.0];
+        assert_eq!(picture(Align::Left).square(under_bar), [100.0, 50.0, 10.0]);
     }
 }

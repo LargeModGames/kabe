@@ -193,9 +193,9 @@ clock. A wallpaper can have more than one:
 ```toml
 [[text]]
 text = "%H:%M"         # the local time, in the parts of strftime
-x = 50                 # percent of the picture width, from the left
-y = 36                 # the top of the line, in percent of the picture height
-size = 16              # the height of the line, in percent of the shorter side
+x = 50                 # percent of the free width, from the left
+y = 36                 # the top of the line, in percent of the free height
+size = 16              # the height of the line, in percent of the shorter free side
 align = "centre"       # the point of the line at x: "left" (default), "centre" or "right"
 colour = "foreground"  # a colour of [define], or a colour such as "#c0caf5"
 
@@ -209,7 +209,10 @@ font = "Inter"         # the family name of a font of the system
 colour = "#7aa2f7"
 ```
 
-`text`, `x`, `y`, `size` and `colour` are needed. The `%` parts in `text` are those of
+`text`, `x`, `y`, `size` and `colour` are needed. The free part of the picture is the part
+that no bar of the system covers: on Windows the monitor without the taskbar, and on
+Hyprland the output without the edges that its bars keep. On other compositors it is the
+whole picture. The wallpaper itself still fills the whole monitor. The `%` parts in `text` are those of
 `strftime`: `%H:%M:%S` is the time, `%A` the day of the week, `%B` the month, and `%%` a
 percent sign. The names of days and months are English. A colour that names a value of
 `[define]` follows the settings file, so the palette of `[values]` colours the text too.
@@ -241,9 +244,9 @@ A table `[[picture]]` puts the cover of the playing track over the shader, under
 ```toml
 [[picture]]
 picture = "media.art"  # the cover of the playing track: the only picture for now
-x = 3                  # percent of the picture width, from the left
-y = 73                 # the top of the cover, in percent of the picture height
-size = 10              # the side of the cover, in percent of the shorter side
+x = 3                  # percent of the free width, from the left
+y = 73                 # the top of the cover, in percent of the free height
+size = 10              # the side of the cover, in percent of the shorter free side
 align = "left"         # the point of the cover at x: "left" (default), "centre" or "right"
 round = 8              # how round the corners are: 0 (default) is a square, 100 a circle
 ```
@@ -337,6 +340,8 @@ A WGSL wallpaper shader defines `main_image`. It reads the uniform block `kabe`:
 // kabe.date: vec4<f32>        year, month (1 to 12), day, seconds since midnight
 // kabe.media: vec4<f32>       the playing track: position and length in seconds,
 //                             1 while it plays, 1 while a player has a track
+// kabe.area: vec4<f32>        the free part of the picture in pixels: left, top,
+//                             right, bottom, with the origin at the top left
 
 fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
     let uv = frag_coord / kabe.resolution;
@@ -347,7 +352,9 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
 `kabe.date` has the local time of the system, so a shader can draw a clock or follow the
 time of day. `kabe shot` takes the time of the moment of the shot. `kabe.media` follows the
 media players of the system, as the text parts in "Text over the picture" do. A GLSL shader
-reads the same four numbers as `kabe_media`.
+reads the same four numbers as `kabe_media`. `kabe.area` is the part of the picture that no
+bar of the system covers (see "Text over the picture"): a shader can keep its frame or its
+marks in it.
 
 ### GLSL in the Shadertoy form
 
@@ -361,6 +368,7 @@ A GLSL wallpaper shader is one pass in the form that Shadertoy uses. It defines
 // iTimeDelta: float   seconds since the previous frame
 // iFrame: int         frame counter
 // iDate: vec4         year, month (0 to 11), day, seconds since midnight
+// iArea: vec4         the free part in pixels: left, bottom, right, top
 
 void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     vec2 uv = fragCoord / iResolution.xy;
@@ -371,7 +379,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
 As on Shadertoy, `fragCoord` and `iMouse` have their origin at the bottom left, the month
 of `iDate` counts from 0, and the alpha value of `fragColor` is not used. The differences from Shadertoy:
 
-- Only the six inputs above exist. kabe has no textures and no buffers yet, so a shader
+- Only the inputs above exist, and `iArea` is kabe's own. kabe has no textures and no buffers yet, so a shader
   that reads `iChannel0` to `iChannel3` does not run.
 - kabe does not know the mouse buttons. `iMouse.xy` follows the pointer all the time,
   and a shader never sees a click.

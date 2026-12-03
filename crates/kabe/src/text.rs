@@ -10,6 +10,7 @@ use glyphon::{
 use serde::Deserialize;
 
 use crate::media::{self, Media};
+use crate::render::{part, point};
 
 /// Which point of a line of text is at its position.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
@@ -88,8 +89,8 @@ pub struct Layer {
     renderer: TextRenderer,
     /// For each line, the text that its buffer has.
     buffers: Vec<(String, Buffer)>,
-    /// The size of the picture that the buffers are made for.
-    size: [u32; 2],
+    /// The size of the picture and the area in it that the buffers are made for.
+    made_for: ([u32; 2], [f32; 4]),
 }
 
 impl fmt::Debug for Layer {
@@ -118,7 +119,7 @@ impl Layer {
             atlas,
             renderer,
             buffers: Vec::new(),
-            size: [0, 0],
+            made_for: ([0, 0], [0.0; 4]),
         }
     }
 
@@ -131,17 +132,18 @@ impl Layer {
     /// Forgets the lines, so that the next [`Layer::prepare`] makes each one again.
     pub fn reset(&mut self) {
         self.buffers.clear();
-        self.size = [0, 0];
+        self.made_for = ([0, 0], [0.0; 4]);
     }
 
-    /// Makes `lines` ready for a picture of `size` pixels. It does nothing while no text
-    /// and no size differs.
+    /// Makes `lines` ready for a picture of `size` pixels, placed in `area` of it (pixels:
+    /// left, top, right, bottom). It does nothing while no text, no size and no area differs.
     pub fn prepare(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         lines: &[Line],
         size: [u32; 2],
+        area: [f32; 4],
     ) -> Result<(), String> {
         let now = Local::now();
         let wanted = lines.iter().any(|line| media::wanted(&line.text));
@@ -150,7 +152,7 @@ impl Layer {
         } else {
             Media::default()
         };
-        let resized = self.size != size;
+        let resized = self.made_for != (size, area);
         let mut changed = resized;
         let empty = || (String::new(), Buffer::new_empty(Metrics::new(1.0, 1.0)));
         self.buffers.resize_with(lines.len(), empty);
@@ -159,7 +161,7 @@ impl Layer {
             if !resized && *shown == text {
                 continue;
             }
-            let height = (line.size / 100.0 * size[0].min(size[1]) as f32).max(1.0);
+            let height = part(area, line.size);
             buffer.set_metrics(Metrics::new(height, height));
             let family = line.font.as_deref().map_or(Family::SansSerif, Family::Name);
             let attrs = Attrs::new().family(family);
@@ -171,7 +173,7 @@ impl Layer {
         if !changed {
             return Ok(());
         }
-        self.size = size;
+        self.made_for = (size, area);
         let [width, height] = size;
         self.viewport.update(queue, Resolution { width, height });
         let areas = lines.iter().zip(&self.buffers).map(|(line, (_, buffer))| {
@@ -182,10 +184,11 @@ impl Layer {
                 Align::Right => width,
             };
             let [red, green, blue] = line.colour;
+            let [left, top] = point(area, line.at);
             TextArea {
                 buffer,
-                left: line.at[0] / 100.0 * size[0] as f32 - before,
-                top: line.at[1] / 100.0 * size[1] as f32,
+                left: left - before,
+                top,
                 scale: 1.0,
                 bounds: TextBounds::default(),
                 default_color: Color::rgb(red, green, blue),

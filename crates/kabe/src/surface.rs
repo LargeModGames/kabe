@@ -2,7 +2,7 @@
 
 use std::num::NonZeroU32;
 
-use crate::render::{RenderError, Renderer};
+use crate::render::{Area, RenderError, Renderer};
 use crate::shader::{Source, Uniforms};
 
 /// The render scale that draws each pixel of a monitor, in percent.
@@ -57,6 +57,11 @@ impl Target {
     /// Draws another wallpaper from the next frame on. An error keeps the old one.
     pub fn set_shader(&mut self, source: Source<'_>) -> Result<(), RenderError> {
         self.renderer.set_shader(source)
+    }
+
+    /// Sets the part of the picture that no bar of the system covers.
+    pub fn set_area(&mut self, area: Area) {
+        self.renderer.set_area(area);
     }
 
     /// Changes the size of the surface to `size` in pixels.

@@ -83,9 +83,13 @@ fn turns(count: f32) -> f32 {
 }
 
 fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
-    let res = kabe.resolution;
-    let unit = 0.47 * min(res.y, res.x);
-    let v = (frag_coord - 0.5 * res) / unit;
+    // The part of the picture that no bar of the system covers, such as the taskbar. The
+    // instrument, the corners and the text all stand in it.
+    let lo = kabe.area.xy;
+    let hi = kabe.area.zw;
+    let free = hi - lo;
+    let unit = 0.47 * min(free.y, free.x);
+    let v = (frag_coord - 0.5 * (lo + hi)) / unit;
     let p = Polar(length(v), fract(atan2(v.x, -v.y) / TAU + 1.0), 1.0 / unit);
     let hour_turn = kabe.time / 3600.0;
 
@@ -131,10 +135,10 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
     let dot = length((fract(v / cell + 0.5) - 0.5) * cell) / p.px;
     ink += 0.2 * side(1.1 - dot) * side((p.r - 1.06) / p.px);
 
-    // The corner marks of the picture: two short lines at each corner.
-    let inset = 0.02 * res.y;
-    let arm = 0.035 * res.y;
-    let q = min(frag_coord, res - frag_coord) - inset;
+    // The corner marks of the free part: two short lines at each corner.
+    let inset = 0.02 * free.y;
+    let arm = 0.035 * free.y;
+    let q = min(frag_coord - lo, hi - frag_coord) - inset;
     let corner = max(
         stroke(q.x, 1.2) * side(q.y) * side(arm - q.y),
         stroke(q.y, 1.2) * side(q.x) * side(arm - q.x),
@@ -142,10 +146,10 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
     ink += 0.6 * corner;
 
     // The bar of the playing track under its text lines.
-    let uv = frag_coord / res;
-    let in_bar = side((uv.x - BAR_LEFT) * res.x) * side((BAR_RIGHT - uv.x) * res.x);
-    let bar_d = (uv.y - BAR_Y) * res.y;
-    let bar_done = side((mix(BAR_LEFT, BAR_RIGHT, done) - uv.x) * res.x);
+    let uv = (frag_coord - lo) / free;
+    let in_bar = side((uv.x - BAR_LEFT) * free.x) * side((BAR_RIGHT - uv.x) * free.x);
+    let bar_d = (uv.y - BAR_Y) * free.y;
+    let bar_done = side((mix(BAR_LEFT, BAR_RIGHT, done) - uv.x) * free.x);
     ink += 0.3 * has_track * in_bar * stroke(bar_d, 1.0);
     lit += level * in_bar * bar_done * stroke(bar_d, 2.4);
 

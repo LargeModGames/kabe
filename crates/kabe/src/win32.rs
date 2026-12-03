@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use kabe::command::{self, Command, ERROR, State};
 use kabe::pacing::Pacer;
 use kabe::pause::{Paused, Rules};
+use kabe::render::Area;
 use kabe::shader::{Uniforms, local_date, wrapped_time};
 use kabe::surface::{FULL_SCALE, Target, scaled};
 use wgpu::rwh::{RawDisplayHandle, RawWindowHandle, Win32WindowHandle, WindowsDisplayHandle};
@@ -95,6 +96,19 @@ impl Window {
         } else {
             self.area
         }
+    }
+
+    /// The part of the picture that the taskbar leaves free, when `work` is the work area.
+    fn free(&self, work: &RECT) -> Area {
+        let monitor = self.area;
+        let size = [monitor.right - monitor.left, monitor.bottom - monitor.top];
+        let inset = [
+            work.left - monitor.left,
+            work.top - monitor.top,
+            monitor.right - work.right,
+            monitor.bottom - work.bottom,
+        ];
+        Area::inside(size.map(|side| side as f32), inset.map(|side| side as f32))
     }
 
     /// The highest frame limit that makes sense: the monitor shows no more frames.
@@ -325,6 +339,10 @@ pub fn run(
             next_poll = now + POLL;
             let on_battery = on_battery();
             let areas: Vec<RECT> = outputs.iter().map(|o| o.window.work_area()).collect();
+            for (output, work) in outputs.iter_mut().zip(&areas) {
+                let free = output.window.free(work);
+                output.target.set_area(free);
+            }
             for (output, covered) in outputs.iter_mut().zip(covered(progman, &areas)) {
                 let rules = Rules {
                     fps: output.fps,
