@@ -42,7 +42,14 @@ size = 1.5
 align = "right"
 colour = "foreground"
 
-# The playing track. These lines are empty while no player has a track.
+# The playing track. Its cover and these lines are not there while no player has a track.
+[[picture]]
+picture = "media.art"
+x = 3.2
+y = 73.4
+size = 9.6
+round = 8
+
 [[text]]
 text = "{media.title}"
 x = 3.2

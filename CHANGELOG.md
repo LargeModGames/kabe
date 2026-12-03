@@ -67,4 +67,4 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
   with the date and the playing track.
 - A table `[[picture]]` in `wallpaper.toml` draws the cover of the playing track over the
   shader. kabe reads it from a file, or downloads it when the player names an address of
-  the web.
+  the web. "Head-Up Display: Core" shows it.
