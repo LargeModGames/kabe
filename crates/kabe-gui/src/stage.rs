@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, ColorImage, TextureHandle, TextureId, TextureOptions};
 use eframe::egui_wgpu::RenderState;
 use eframe::wgpu;
-use kabe::render::{Renderer, STILL_FORMAT};
+use kabe::render::{Area, Renderer, STILL_FORMAT};
 use kabe::shader::{Language, Source, Uniforms, local_date, wrapped_time};
 use kabe::wallpaper::Wallpaper;
 
@@ -76,10 +76,12 @@ impl Stage {
         self.error = Some(error);
     }
 
-    /// Draws the frame of this moment at `size` pixels, with the pointer at `mouse`. Gives
-    /// the texture for the window, or `None` while there is no picture.
-    pub fn draw(&mut self, size: [u32; 2], mouse: [f32; 2]) -> Option<TextureId> {
+    /// Draws the frame of this moment at `size` pixels, with the pointer at `mouse` and
+    /// text and pictures inside `area`. Gives the texture for the window, or `None` while
+    /// there is no picture.
+    pub fn draw(&mut self, size: [u32; 2], mouse: [f32; 2], area: Area) -> Option<TextureId> {
         let renderer = self.renderer.as_mut()?;
+        renderer.set_area(area);
         let size =
             size.map(|side| side.clamp(1, self.render.device.limits().max_texture_dimension_2d));
         let fits = |texture: &wgpu::Texture| [texture.width(), texture.height()] == size;

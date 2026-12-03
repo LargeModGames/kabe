@@ -4,6 +4,7 @@
 use eframe::egui::{self, Align, Color32, Layout, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
 use kabe::manifest::Value;
 use kabe::pause::OnBattery;
+use kabe::render::Area;
 use kabe::settings::Settings;
 use kabe::wallpaper::Wallpaper;
 
@@ -109,7 +110,11 @@ impl App {
             (part.min.to_vec2() + at * part.size()) * picture
         });
         let mouse = [mouse.x * scale, mouse.y * scale];
-        if let Some(id) = self.stage.draw([pixels_x, pixels_y], mouse) {
+        // Text and pictures of the wallpaper keep below the bar of the window (18 + 34 px
+        // and a gap), so they never run into its controls.
+        let below_bar = part.min.y + 60.0 / size.y * part.height();
+        let area = Area([part.min.x, below_bar, part.max.x, part.max.y]);
+        if let Some(id) = self.stage.draw([pixels_x, pixels_y], mouse, area) {
             ui.painter().image(id, rect, part, Color32::WHITE);
         }
         if let Some(error) = self.stage.error.clone() {
