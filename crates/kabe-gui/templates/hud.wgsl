@@ -1,3 +1,6 @@
+// This start of a wallpaper is free of copyright (CC0 1.0). Your wallpaper can have the
+// licence that you want.
+
 // A quiet ground for a head-up display: a thin ring around the centre and an arc that
 // turns. The clock and the date are text lines of the manifest.
 

@@ -1,3 +1,6 @@
+// This start of a wallpaper is free of copyright (CC0 1.0). Your wallpaper can have the
+// licence that you want.
+
 // kabe calls main_image for each pixel. frag_coord is the pixel, counted from the top left.
 // kabe.time is the time in seconds, and it starts again at 0 after an hour. The values of
 // the manifest (background, accent, speed) are constants here.

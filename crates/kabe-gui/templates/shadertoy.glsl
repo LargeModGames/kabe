@@ -1,3 +1,6 @@
+// This start of a wallpaper is free of copyright (CC0 1.0). Your wallpaper can have the
+// licence that you want.
+
 // A shader in the Shadertoy form. Paste the code of a single-pass shader over this one.
 // kabe gives it iResolution, iTime, iTimeDelta, iFrame and iMouse.
 
