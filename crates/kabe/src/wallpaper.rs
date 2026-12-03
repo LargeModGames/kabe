@@ -98,6 +98,17 @@ impl Wallpaper {
             wgpu::Backends::VULKAN
         };
         let (_, _, device, queue) = render::open(backends)?;
+        self.still_on(device, queue, size, time)
+    }
+
+    /// Draws the frame at `time` seconds with no window, on a graphics device that is open.
+    pub fn still_on(
+        &self,
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        size: [u32; 2],
+        time: u32,
+    ) -> Result<Vec<u8>, String> {
         let renderer = Renderer::new(device, queue, STILL_FORMAT, self.source())
             .map_err(|e| format!("{}: {e}", self.shader.display()))?;
         let [width, height] = size.map(|side| side as f32);

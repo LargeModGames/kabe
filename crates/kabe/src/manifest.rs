@@ -12,7 +12,7 @@ use crate::shader::Language;
 pub const FILE: &str = "wallpaper.toml";
 
 /// What a wallpaper is and how it draws.
-#[derive(Debug, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
     /// The name of the wallpaper.
