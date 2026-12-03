@@ -47,3 +47,6 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
 - The tables `[values]` and `[wallpaper.NAME]` of `kabe.toml` give values to wallpapers,
   in place of the values of their `wallpaper.toml`: one palette for each wallpaper that
   reads it, and own values for one wallpaper.
+- `kabe reload` makes the run read its settings file again, or with `--config` another
+  file, and take what differs. `kabe state` says what the run draws in a fixed form for a
+  script.

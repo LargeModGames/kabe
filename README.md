@@ -132,15 +132,26 @@ A second `kabe` changes the run that is active:
 
 ```
 kabe status
+kabe state
 kabe set <wallpaper> [--monitor NAME]
+kabe reload [--config FILE]
 kabe pause
 kabe resume
 kabe restore
 ```
 
 - `kabe status` says what each monitor draws.
+- `kabe state` says the same in a fixed form for a script, with a tab between the parts:
+  one line for the run (`run`, the render scale, `drawing` or `paused`), then one line for
+  each monitor (`monitor`, its name, its size, its frame limit, `drawing` or `paused`, the
+  path of its wallpaper).
 - `kabe set` draws another wallpaper, on each monitor or with `--monitor` on one. A
   wallpaper with an error leaves the old one in place. The settings file does not change.
+- `kabe reload` makes the run read its settings file again. The run takes what differs:
+  the wallpapers, their values, the frame limits and the pause rules. With `--config FILE`
+  the run reads that file in place of its own, and the next plain `kabe reload` goes back
+  to its own file. A file with an error changes nothing. An option that the run got on its
+  command line still wins over the file. A new render scale needs a new run.
 - `kabe pause` stops the drawing until `kabe resume`.
 - `kabe restore` ends the run.
 
@@ -219,7 +230,7 @@ one hour. At 6, the value that the wallpapers come with, it takes ten minutes.
 Everything in the picture gets faster with it, and above about 6 some of the pictures
 are no longer calm. Each motion is rounded to a whole number of turns in the hour, so
 the picture repeats within the hour at each speed. A value below 1 counts as 1. A change
-needs a new `kabe run` or `kabe set`.
+needs a new `kabe run`, `kabe set` or `kabe reload`.
 
 The ninth is [wallpapers/star-nest](wallpapers/star-nest): "Star Nest" by Pablo Roman
 Andrioli.
