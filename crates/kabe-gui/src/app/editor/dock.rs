@@ -383,16 +383,33 @@ impl App {
         let half = ((width - 8.0) / 2.0).floor();
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
+            // The name of a font family, or nothing for the sans-serif font of the system.
             let mut typed = None;
+            let now = text.font.clone().unwrap_or_default();
             labelled(ui, look, "Font", half, |ui| {
-                let field = Field {
-                    id: &format!("{layer:?}.font"),
-                    hint: "System sans",
-                    width: half,
-                    left: 0.0,
-                };
-                let now = text.font.clone().unwrap_or_default();
-                typed = self.value_field(ui, look, field, now).1;
+                // The fonts of the system are a menu, when they are read.
+                if self.editor.fonts.is_empty() {
+                    let field = Field {
+                        id: &format!("{layer:?}.font"),
+                        hint: "System sans",
+                        width: half,
+                        left: 0.0,
+                    };
+                    typed = self.value_field(ui, look, field, now.clone()).1;
+                    return;
+                }
+                let label = if now.is_empty() { "System sans" } else { &now };
+                let salt = format!("{layer:?}.font");
+                chooser(ui, look, &salt, label, half - 8.0, |ui| {
+                    if ui.selectable_label(now.is_empty(), "System sans").clicked() {
+                        typed = Some(String::new());
+                    }
+                    for family in &self.editor.fonts {
+                        if ui.selectable_label(*family == now, family).clicked() {
+                            typed = Some(family.clone());
+                        }
+                    }
+                });
             });
             match typed.as_deref().map(str::trim) {
                 Some("") => drop(self.edit(|session| session.unset(layer, "font"))),

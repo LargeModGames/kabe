@@ -81,6 +81,19 @@ pub fn check(text: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The names of the font families of the system, in the order of the alphabet. It reads
+/// each font file of the system, so it takes a moment.
+#[must_use]
+pub fn families() -> Vec<String> {
+    let fonts = FontSystem::new();
+    let names = fonts.db().faces();
+    let names = names.filter_map(|face| Some(face.families.first()?.0.clone()));
+    let mut names: Vec<String> = names.collect();
+    names.sort_unstable();
+    names.dedup();
+    names
+}
+
 /// Draws the lines of one wallpaper into the pictures of one renderer.
 pub struct Layer {
     fonts: FontSystem,
@@ -260,6 +273,12 @@ mod tests {
             font: None,
             colour: [255, 255, 255],
         }
+    }
+
+    #[test]
+    fn the_font_families_are_in_order_and_each_one_is_there_once() {
+        let names = families();
+        assert!(names.windows(2).all(|pair| pair[0] < pair[1]), "{names:?}");
     }
 
     #[test]

@@ -63,6 +63,10 @@ pub(super) struct Editor {
     watch_at: Instant,
     /// The file dialog for a package while it is open, and if it is the one of Export.
     dialog: Option<(bool, mpsc::Receiver<Option<PathBuf>>)>,
+    /// The font families of the system, for the font of a text line. The list is empty
+    /// until a thread has read the fonts, and `reading` is that thread.
+    fonts: Vec<String>,
+    reading: Option<mpsc::Receiver<Vec<String>>>,
 }
 
 impl Editor {
@@ -76,6 +80,8 @@ impl Editor {
             drag: None,
             watch_at: Instant::now(),
             dialog: None,
+            fonts: Vec::new(),
+            reading: None,
         }
     }
 }
@@ -151,6 +157,11 @@ impl App {
                 // The desktop shows the wallpaper, as after a click on it in the library.
                 self.draft.show(session.name(), self.target.as_deref());
                 self.editor.session = Some(session);
+                if self.editor.fonts.is_empty() && self.editor.reading.is_none() {
+                    let (sender, receiver) = mpsc::channel();
+                    std::thread::spawn(move || sender.send(kabe::text::families()));
+                    self.editor.reading = Some(receiver);
+                }
                 self.editor.chosen = Layer::Shader;
                 self.editor.drag = None;
                 self.screen = Screen::Editor;
@@ -289,6 +300,11 @@ impl App {
 
     /// Reads the working folder again when another program changed it.
     fn watch(&mut self) {
+        let read = self.editor.reading.as_ref().map(mpsc::Receiver::try_recv);
+        if let Some(read) = read.filter(|read| *read != Err(mpsc::TryRecvError::Empty)) {
+            self.editor.reading = None;
+            self.editor.fonts = read.unwrap_or_default();
+        }
         let now = Instant::now();
         if now < self.editor.watch_at {
             return;
