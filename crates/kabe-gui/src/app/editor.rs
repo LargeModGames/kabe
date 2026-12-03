@@ -402,13 +402,36 @@ impl App {
             .hover_pos()
             .map_or(size / 2.0, |pointer| pointer - picture.min);
         let mouse = [mouse.x * scale, mouse.y * scale];
-        if let Some(id) = self.stage.draw([pixels_x, pixels_y], mouse, Area::WHOLE) {
+        // Text and pictures stand in the part of the monitor that no bar of the system
+        // covers, as on the desktop.
+        let area = self.monitor().map_or(Area::WHOLE, |monitor| {
+            let [width, height] = monitor.size.map(|side| side as f32);
+            let [left, top, right, bottom] = monitor.free.map(|side| side as f32);
+            Area::inside([width, height], [left, top, width - right, height - bottom])
+        });
+        if let Some(id) = self.stage.draw([pixels_x, pixels_y], mouse, area) {
             let all = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
             ui.painter().image(id, picture, all, Color32::WHITE);
         }
         let frame = Stroke::new(1.0, look.hair);
         ui.painter()
             .rect_stroke(picture, 0.0, frame, StrokeKind::Outside);
+        let Area([left, top, right, bottom]) = area;
+        let free = Rect::from_min_max(
+            picture.min + vec2(left, top) * size,
+            picture.min + vec2(right, bottom) * size,
+        );
+        // A line where a bar of the system starts.
+        for (edge, inside) in [(free.top(), top > 0.0), (free.bottom(), bottom < 1.0)] {
+            if inside {
+                ui.painter().hline(picture.x_range(), edge.round(), frame);
+            }
+        }
+        for (edge, inside) in [(free.left(), left > 0.0), (free.right(), right < 1.0)] {
+            if inside {
+                ui.painter().vline(edge.round(), picture.y_range(), frame);
+            }
+        }
 
         // Where the layers are on the screen. A line with no text now still has a place.
         let (lines, pictures) = self.stage.boxes();
@@ -432,7 +455,7 @@ impl App {
             let mut layers = texts.chain(covers);
             layers.find(|layer| place(*layer).is_some_and(|found| found.contains(pointer)))
         };
-        let percent = |pointer: egui::Pos2| (pointer - picture.min) / size * 100.0;
+        let percent = |pointer: egui::Pos2| (pointer - free.min) / free.size() * 100.0;
 
         // A drag starts where the button went down. A click has no such place any more.
         let pressed = ui.input(|input| input.pointer.press_origin());
@@ -453,8 +476,7 @@ impl App {
             if (at.x - 50.0).abs() < 0.6 {
                 at.x = 50.0;
                 let line = Stroke::new(1.0, look.hair);
-                ui.painter()
-                    .vline(picture.center().x, picture.y_range(), line);
+                ui.painter().vline(free.center().x, picture.y_range(), line);
             }
             if self.position(layer) != Some(at) {
                 self.edit(|session| session.place(layer, at.x.into(), at.y.into()));
@@ -496,6 +518,13 @@ impl App {
         }
         self.stage_bar(ui, look, bar);
         outline(ui, look, rect);
+    }
+
+    /// The monitor that the Editor works for: the one that is chosen, or the first one.
+    fn monitor(&self) -> Option<&kabe::command::Monitor> {
+        let monitors = &self.link.state.as_ref()?.monitors;
+        let chosen = |m: &&kabe::command::Monitor| Some(&m.name) == self.target.as_ref();
+        monitors.iter().find(chosen).or(monitors.first())
     }
 
     /// The position of a text line or of a picture, in percent of the picture.
@@ -616,12 +645,7 @@ impl App {
         ui.painter()
             .text(at, Align2::LEFT_CENTER, time, plain(TEXT), look.fg);
 
-        let monitor = self.link.state.as_ref().and_then(|state| {
-            let chosen = |m: &&kabe::command::Monitor| Some(&m.name) == self.target.as_ref();
-            let monitors = &state.monitors;
-            monitors.iter().find(chosen).or(monitors.first())
-        });
-        let about = match monitor {
+        let about = match self.monitor() {
             Some(monitor) => {
                 let [width, height] = monitor.size;
                 let fps = monitor.fps;
