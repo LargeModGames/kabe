@@ -147,7 +147,8 @@ kabe restore
 - `kabe state` says the same in a fixed form for a script, with a tab between the parts:
   one line for the run (`run`, the render scale, `drawing` or `paused`), then one line for
   each monitor (`monitor`, its name, its size, its frame limit, `drawing` or `paused`, the
-  path of its wallpaper).
+  part of the monitor that no bar of the system covers as `left,top,right,bottom` in
+  pixels, the path of its wallpaper).
 - `kabe set` draws another wallpaper, on each monitor or with `--monitor` on one. A
   wallpaper with an error leaves the old one in place. The settings file does not change.
 - `kabe reload` makes the run read its settings file again. The run takes what differs:
@@ -454,11 +455,19 @@ no window and ends at once. On Linux it writes the file `~/.config/autostart/kab
 autostart files needs the line that the Settings screen shows, such as `exec-once = ...`
 in the settings of Hyprland.
 
+The switch "Open .kabe files with kabe" takes effect at OK too. With it, a double click on
+a `.kabe` file opens the wallpaper in the Editor. On Windows it writes keys under
+`Software\Classes` of your user. On Linux it writes a MIME type file and a launcher entry
+in `$XDG_DATA_HOME` or `~/.local/share`.
+
 ## License
 
 kabe is licensed under the GNU General Public License, version 3 or later
 ([LICENSE](LICENSE)), with an additional permission to link the Steamworks SDK
 ([LICENSE-EXCEPTION](LICENSE-EXCEPTION)). Contributions are licensed the same way.
+
+The starts of a new wallpaper in `crates/kabe-gui/templates/` are free of copyright
+(CC0 1.0), so a wallpaper that begins from one can have any license.
 
 A wallpaper in `wallpapers/` can have its own license. "Star Nest" by Pablo Roman
 Andrioli is under the MIT license

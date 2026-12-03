@@ -82,6 +82,14 @@
   `kabe-gui FILE.kabe` opens it too. It is a zip file with stored entries.
 - A moved text line or picture needs no new shader: `kabe reload` changes only the layers
   then.
+- The switch "Open .kabe files with kabe" in the Settings of `kabe-gui` makes a double
+  click on a package open it.
+
+### Changed
+
+- A monitor line of `kabe state` has one more part before the path of the wallpaper: the
+  part of the monitor that no bar of the system covers, as `left,top,right,bottom` in
+  pixels. The Editor places text in it, as the desktop does.
 
 
 All notable changes to this project are documented in this file. The format is based
