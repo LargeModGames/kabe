@@ -113,7 +113,7 @@ impl Look {
             (&mut widgets.noninteractive, self.bg, self.hair),
             (&mut widgets.inactive, self.bg, self.hair),
             (&mut widgets.hovered, self.hover, self.fg),
-            (&mut widgets.active, self.hover, self.accent),
+            (&mut widgets.active, self.hover, self.fg),
             (&mut widgets.open, self.hover, self.fg),
         ];
         for (state, ground, line) in states {
