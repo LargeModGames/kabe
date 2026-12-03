@@ -411,6 +411,29 @@ without it.
   table `[values]`), the frame limit of each monitor, the start at login, and the folders
   of kabe. The window takes its own colours from the palette. A new render scale needs a
   new run.
+- **Editor.** One wallpaper, with its picture large and a dock beside it. "Edit" in the
+  Library opens the wallpaper of the chosen display. A wallpaper that came with kabe opens
+  as a copy in your own wallpaper folder. With no wallpaper open, the Editor has three
+  starts (a head-up display, an empty WGSL shader, a Shadertoy GLSL shader) and the list
+  of your own wallpapers.
+  - *Layers.* The shader, the pictures and the text lines. "Add layer" has ready ones: a
+    clock, the date, the playing track, its cover and its lyrics. Click a text line or a
+    picture on the picture and drag it, or move it with the arrow keys (with Shift in
+    larger steps). The fields change its text, place, size, side, font and colour.
+  - *Shader.* The text of the shader. An error marks its line, and the picture keeps the
+    last version that worked. "Open in my editor" opens the file in your own program, and
+    kabe reads the file again when that program saves it.
+  - *Values.* The names, the kinds and the defaults of the table `[define]`.
+  - *Details.* The name, the author and the licence of the wallpaper, and its files.
+
+  While the Editor shows, the desktop draws each change a moment later. The changes are
+  in a working folder (`editing`, beside your wallpaper folder) until Save writes the
+  wallpaper, and they stay there when the window closes. Revert puts back the wallpaper
+  as it was saved. Save as goes on with a copy.
+
+  Export writes the wallpaper as one file, `NAME.kabe`: a zip file with stored entries,
+  which each zip program opens. Open, or `kabe-gui FILE.kabe`, unpacks such a file into
+  your wallpaper folder. A zip file that another program compressed is not read.
 - **OK and Cancel.** Until OK, the window changes only the run. OK writes `kabe.toml`,
   and it keeps the comments and the order of a file that you wrote by hand. Cancel puts
   back what `kabe.toml` says. The close button of the window counts as OK.

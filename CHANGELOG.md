@@ -72,6 +72,16 @@
   rings in that free part.
 - `{media.line}` and `{media.next}` show the lyrics of the playing track in time with it,
   from the timed lyrics of LRCLIB. "Head-Up Display: Core" shows them at its bottom right.
+- `kabe-gui` has an Editor for one wallpaper. Its picture is large, and a text line or a
+  picture of it is dragged on it. A dock has the layers with their fields, the text of the
+  shader with the line of an error, the values and the details. "Add layer" has a clock,
+  the date, the playing track, its cover and its lyrics. The desktop follows each change,
+  and Save writes the wallpaper. A wallpaper that came with kabe opens as a copy, and a
+  new one starts from a template.
+- A wallpaper can be one file, `NAME.kabe`: the Editor exports it and opens it, and
+  `kabe-gui FILE.kabe` opens it too. It is a zip file with stored entries.
+- A moved text line or picture needs no new shader: `kabe reload` changes only the layers
+  then.
 
 
 All notable changes to this project are documented in this file. The format is based

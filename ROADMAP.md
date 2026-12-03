@@ -54,7 +54,7 @@ This file says where kabe is going. It is a direction, not a plan with dates.
 | Open source (GPL-3.0) | Yes |
 | Standalone WGSL shaders | Done |
 | CLI control | Done (`kabe run`, `kabe restore`), more commands planned |
-| A window to choose wallpapers | Done (`kabe-gui`: library, values, settings) |
+| A window to choose wallpapers | Done (`kabe-gui`: library, values, settings, editor) |
 | Shadertoy imports | Partly: shaders with one pass and no textures |
 | Steam Workshop | Planned |
 | Native MilkDrop 2 and 3 | Through tidewarp |
@@ -67,5 +67,5 @@ This file says where kabe is going. It is a direction, not a plan with dates.
 | Video wallpapers | Possible |
 | Web wallpapers | Possible |
 | Application wallpapers | Possible |
-| Visual wallpaper editor | Needs development |
+| Visual wallpaper editor | Partly: layers of text and pictures over a shader, and the shader as text. A node graph for the shader is planned |
 
