@@ -6,7 +6,7 @@ use std::ffi::c_void;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::num::NonZeroU32;
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::ptr::NonNull;
 use std::time::{Duration, Instant};
 
@@ -47,7 +47,7 @@ use smithay_client_toolkit::shm::{Shm, ShmHandler};
 use smithay_client_toolkit::{delegate_dispatch2, delegate_registry, registry_handlers};
 use wgpu::rwh::{RawDisplayHandle, RawWindowHandle, WaylandDisplayHandle, WaylandWindowHandle};
 
-use crate::wallpaper::Show;
+use crate::show::Show;
 
 /// An output is covered after this many frames in a row that the compositor did not show.
 const COVERED_AFTER: u32 = 3;
@@ -579,7 +579,7 @@ pub fn run(
     scale: NonZeroU32,
     end: Option<Instant>,
 ) -> Result<(), String> {
-    let path = socket_path()?;
+    let path = command::socket_path()?;
     if UnixStream::connect(&path).is_ok() {
         return Err("a run is active already: `kabe restore` ends it".to_string());
     }
@@ -722,24 +722,10 @@ pub fn run(
     Ok(())
 }
 
-/// Sends a command to the run through its socket and gives the answer.
-pub fn send(command: &Command) -> Result<String, String> {
-    let line = command.line().ok_or(command::UNSENDABLE)?;
-    let mut stream = UnixStream::connect(socket_path()?).map_err(|_| "no run is active")?;
-    // A run that hangs or is stopped never answers. A large shader can take some seconds.
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
-    let mut answer = String::new();
-    stream
-        .write_all(line.as_bytes())
-        .and_then(|()| stream.read_to_string(&mut answer))
-        .map_err(|e| format!("the run gave no answer: {e}"))?;
-    Ok(answer)
-}
-
 /// Ends the run through its socket. It does not wait for the answer.
 pub fn restore() -> Result<(), String> {
     let stop = Command::Stop.line().unwrap_or_default();
-    let asked = UnixStream::connect(socket_path()?)
+    let asked = UnixStream::connect(command::socket_path()?)
         .and_then(|mut stream| stream.write_all(stop.as_bytes()))
         .is_ok();
     println!("runs asked to end: {}", u8::from(asked));
@@ -753,9 +739,4 @@ fn on_battery() -> bool {
         return power::on_battery(Path::new(&supplies));
     }
     power::on_battery(Path::new(power::SUPPLIES))
-}
-
-fn socket_path() -> Result<PathBuf, String> {
-    let dir = std::env::var_os("XDG_RUNTIME_DIR").ok_or("XDG_RUNTIME_DIR is not set")?;
-    Ok(PathBuf::from(dir).join("kabe.sock"))
 }

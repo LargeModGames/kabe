@@ -2,7 +2,6 @@
 
 #![allow(unsafe_code)]
 
-use std::io::{Read, Write};
 use std::num::{NonZeroIsize, NonZeroU32};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -46,7 +45,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, PCWSTR, w};
 
-use crate::wallpaper::Show;
+use crate::show::Show;
 
 const CLASS: PCWSTR = w!("kabe-wallpaper");
 
@@ -420,15 +419,9 @@ fn status(lines: String) -> String {
 /// A command of a second kabe and the place for its answer.
 type Request = (Command, mpsc::Sender<String>);
 
-/// The pipe of this user for the commands of a second kabe.
-fn pipe_name() -> String {
-    let user = std::env::var("USERNAME").unwrap_or_default();
-    format!(r"\\.\pipe\kabe-{user}")
-}
-
 /// Makes the command pipe. Only the first run of a user gets it.
 fn open_pipe() -> Result<HANDLE, String> {
-    let name: Vec<u16> = pipe_name().encode_utf16().chain([0]).collect();
+    let name: Vec<u16> = command::pipe_name().encode_utf16().chain([0]).collect();
     let pipe = unsafe {
         CreateNamedPipeW(
             PCWSTR(name.as_ptr()),
@@ -514,52 +507,6 @@ fn read_line(pipe: HANDLE) -> Option<String> {
     String::from_utf8(line).ok()
 }
 
-/// Sends a command to the run through its pipe and gives the answer.
-pub fn send(command: &Command) -> Result<String, String> {
-    use std::os::windows::fs::OpenOptionsExt;
-    let line = command.line().ok_or(command::UNSENDABLE)?;
-    let open = || {
-        std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            // SECURITY_IDENTIFICATION: the server of the pipe cannot act as this user.
-            .security_qos_flags(0x0001_0000)
-            .open(pipe_name())
-    };
-    // The pipe takes one client at a time. Error 231 says that it is busy, and a wallpaper
-    // with a large shader can keep it busy for some seconds.
-    let busy = |pipe: &std::io::Result<std::fs::File>| {
-        pipe.as_ref().is_err_and(|e| e.raw_os_error() == Some(231))
-    };
-    let mut pipe = open();
-    for _ in 0..200 {
-        if !busy(&pipe) {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-        pipe = open();
-    }
-    let mut pipe = pipe.map_err(|e| match e.kind() {
-        std::io::ErrorKind::NotFound => "no run is active".to_string(),
-        _ if e.raw_os_error() == Some(231) => "the run is busy with another command".to_string(),
-        _ => format!("cannot reach the run: {e}"),
-    })?;
-    let lost = |e: std::io::Error| format!("lost the run: {e}");
-    pipe.write_all(line.as_bytes()).map_err(lost)?;
-    let mut answer = Vec::new();
-    let mut part = [0u8; 512];
-    loop {
-        match pipe.read(&mut part) {
-            Ok(0) => break,
-            Ok(count) => answer.extend_from_slice(&part[..count]),
-            // The run closes its end after the answer, and that reads as an error.
-            Err(_) if !answer.is_empty() => break,
-            Err(e) => return Err(lost(e)),
-        }
-    }
-    String::from_utf8(answer).map_err(|e| e.to_string())
-}
-
 /// Ends each run by asking its wallpaper windows to close.
 pub fn restore() -> Result<(), String> {
     let progman = find_progman()?;
@@ -576,7 +523,7 @@ pub fn restore() -> Result<(), String> {
     println!("wallpaper windows asked to close: {}", windows.len());
     // A run keeps its pipe until its last moment, and a new run needs the name. So this
     // waits, for 3 s at most, until no pipe is left.
-    let name: Vec<u16> = pipe_name().encode_utf16().chain([0]).collect();
+    let name: Vec<u16> = command::pipe_name().encode_utf16().chain([0]).collect();
     for _ in 0..60 {
         if windows.is_empty() || !unsafe { WaitNamedPipeW(PCWSTR(name.as_ptr()), 1) }.as_bool() {
             break;

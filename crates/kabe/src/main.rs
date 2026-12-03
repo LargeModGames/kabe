@@ -1,7 +1,7 @@
 //! kabe: live shader wallpapers.
 
 mod args;
-mod wallpaper;
+mod show;
 #[cfg(target_os = "linux")]
 mod wayland;
 #[cfg(windows)]
@@ -12,15 +12,18 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
+#[cfg(any(windows, target_os = "linux"))]
+use kabe::command::send;
 use kabe::command::{self, Command};
 use kabe::settings::{self, Settings};
+use kabe::wallpaper::Wallpaper;
 
-use wallpaper::{Show, Wallpaper};
+use show::Show;
 
 #[cfg(target_os = "linux")]
-use wayland::{restore, run, send};
+use wayland::{restore, run};
 #[cfg(windows)]
-use win32::{restore, run, send};
+use win32::{restore, run};
 
 #[cfg(not(any(windows, target_os = "linux")))]
 const NO_BACKEND: &str = "this platform has no wallpaper backend yet";

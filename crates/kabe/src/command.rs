@@ -69,6 +69,89 @@ impl Command {
     }
 }
 
+/// The pipe of this user for the commands of a second kabe.
+#[cfg(windows)]
+pub fn pipe_name() -> String {
+    let user = std::env::var("USERNAME").unwrap_or_default();
+    format!(r"\\.\pipe\kabe-{user}")
+}
+
+/// The socket of this user for the commands of a second kabe.
+#[cfg(target_os = "linux")]
+pub fn socket_path() -> Result<PathBuf, String> {
+    let dir = std::env::var_os("XDG_RUNTIME_DIR").ok_or("XDG_RUNTIME_DIR is not set")?;
+    Ok(PathBuf::from(dir).join("kabe.sock"))
+}
+
+/// Sends a command to the run through its pipe and gives the answer.
+#[cfg(windows)]
+pub fn send(command: &Command) -> Result<String, String> {
+    use std::io::{Read, Write};
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::time::Duration;
+
+    let line = command.line().ok_or(UNSENDABLE)?;
+    let open = || {
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            // SECURITY_IDENTIFICATION: the server of the pipe cannot act as this user.
+            .security_qos_flags(0x0001_0000)
+            .open(pipe_name())
+    };
+    // The pipe takes one client at a time. Error 231 says that it is busy, and a wallpaper
+    // with a large shader can keep it busy for some seconds.
+    let busy = |pipe: &std::io::Result<std::fs::File>| {
+        pipe.as_ref().is_err_and(|e| e.raw_os_error() == Some(231))
+    };
+    let mut pipe = open();
+    for _ in 0..200 {
+        if !busy(&pipe) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        pipe = open();
+    }
+    let mut pipe = pipe.map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => "no run is active".to_string(),
+        _ if e.raw_os_error() == Some(231) => "the run is busy with another command".to_string(),
+        _ => format!("cannot reach the run: {e}"),
+    })?;
+    let lost = |e: std::io::Error| format!("lost the run: {e}");
+    pipe.write_all(line.as_bytes()).map_err(lost)?;
+    let mut answer = Vec::new();
+    let mut part = [0u8; 512];
+    loop {
+        match pipe.read(&mut part) {
+            Ok(0) => break,
+            Ok(count) => answer.extend_from_slice(&part[..count]),
+            // The run closes its end after the answer, and that reads as an error.
+            Err(_) if !answer.is_empty() => break,
+            Err(e) => return Err(lost(e)),
+        }
+    }
+    String::from_utf8(answer).map_err(|e| e.to_string())
+}
+
+/// Sends a command to the run through its socket and gives the answer.
+#[cfg(target_os = "linux")]
+pub fn send(command: &Command) -> Result<String, String> {
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixStream;
+    use std::time::Duration;
+
+    let line = command.line().ok_or(UNSENDABLE)?;
+    let mut stream = UnixStream::connect(socket_path()?).map_err(|_| "no run is active")?;
+    // A run that hangs or is stopped never answers. A large shader can take some seconds.
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
+    let mut answer = String::new();
+    stream
+        .write_all(line.as_bytes())
+        .and_then(|()| stream.read_to_string(&mut answer))
+        .map_err(|e| format!("the run gave no answer: {e}"))?;
+    Ok(answer)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
