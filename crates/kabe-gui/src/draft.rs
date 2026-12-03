@@ -1,6 +1,9 @@
 //! The draft of the settings file: what the window changes before OK writes it.
 
+use std::num::NonZeroU32;
+
 use kabe::manifest::Value;
+use kabe::pause::OnBattery;
 use kabe::settings::{self, Settings};
 use toml_edit::{DocumentMut, Item, Table, TableLike};
 
@@ -51,6 +54,14 @@ impl Draft {
         self.changed();
     }
 
+    /// Makes `monitor` draw the main wallpaper again.
+    pub fn follow_main(&mut self, monitor: &str) {
+        if let Some(table) = sub(self.doc.as_table_mut(), "monitor", monitor) {
+            table.remove("shader");
+        }
+        self.changed();
+    }
+
     /// Gives `value` to the value `key` of the wallpaper in the folder `wallpaper`, or with
     /// `None` of each wallpaper that has a value of this name.
     pub fn set_value(&mut self, wallpaper: Option<&str>, key: &str, value: Value) {
@@ -84,6 +95,51 @@ impl Draft {
         {
             tables.remove(wallpaper);
         }
+        self.changed();
+    }
+
+    /// Sets the frame limit of `monitor`, or with `None` of the run. No limit takes the key
+    /// away, so the default holds.
+    pub fn set_fps(&mut self, monitor: Option<&str>, fps: Option<NonZeroU32>) {
+        let root = self.doc.as_table_mut();
+        let table = match monitor {
+            Some(monitor) => sub(root, "monitor", monitor),
+            None => Some(root as &mut dyn TableLike),
+        };
+        if let Some(table) = table {
+            match fps {
+                Some(fps) => put(table, "fps", i64::from(fps.get()).into()),
+                None => drop(table.remove("fps")),
+            }
+        }
+        self.changed();
+    }
+
+    /// Sets the render scale in percent. No scale takes the key away, so the default holds.
+    pub fn set_scale(&mut self, scale: Option<NonZeroU32>) {
+        let root = self.doc.as_table_mut();
+        match scale {
+            Some(scale) => put(root, "scale", i64::from(scale.get()).into()),
+            None => drop(root.remove("scale")),
+        }
+        self.changed();
+    }
+
+    /// Sets the rule for a covered monitor.
+    pub fn set_covered(&mut self, pause: bool) {
+        let rule = if pause { "pause" } else { "draw" };
+        put(self.doc.as_table_mut(), "covered", rule.into());
+        self.changed();
+    }
+
+    /// Sets the rule for battery power.
+    pub fn set_battery(&mut self, rule: OnBattery) {
+        let value = match rule {
+            OnBattery::Pause => "pause".into(),
+            OnBattery::Draw => "draw".into(),
+            OnBattery::Limit(limit) => i64::from(limit.get()).into(),
+        };
+        put(self.doc.as_table_mut(), "battery", value);
         self.changed();
     }
 
@@ -156,7 +212,6 @@ fn each(root: &mut Table, outer: &str, mut change: impl FnMut(&mut dyn TableLike
 
 #[cfg(test)]
 mod tests {
-    use std::num::NonZeroU32;
     use std::path::PathBuf;
 
     use super::*;
@@ -203,6 +258,17 @@ accent = \"#7aa2f7\"
         let added = "\n[monitor.DISPLAY1]\nshader = \"event-barrel\"\n";
         assert!(draft.text().contains(added), "{}", draft.text());
         assert_eq!(draft.settings().monitors.len(), 2);
+        draft.follow_main("DISPLAY1");
+        draft.follow_main("Display2");
+        let text = draft.text();
+        assert!(
+            !text.contains("DISPLAY1") && !text.contains("star-nest"),
+            "{text}"
+        );
+        assert!(
+            text.contains("# The small screen.\n[monitor.DISPLAY2]\nfps = 30\n"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -236,6 +302,45 @@ accent = \"#7aa2f7\"
         draft.clear_values("survey-massif");
         draft.clear_values("star-nest");
         assert_eq!(draft.text(), FILE.replace("#7aa2f7", "#ff8000"));
+    }
+
+    #[test]
+    fn the_run_settings_change_in_place() {
+        let mut draft = Draft::parse(FILE).unwrap();
+        draft.set_fps(None, fps(144));
+        draft.set_fps(Some("DISPLAY2"), None);
+        draft.set_scale(fps(75));
+        draft.set_covered(false);
+        draft.set_battery(OnBattery::Limit(fps(30).unwrap()));
+        let text = draft.text();
+        assert!(
+            text.starts_with(
+                "# My wallpapers.\nshader = \"survey-massif\"   # the main one\nfps = 144\n"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains("scale = 75\ncovered = \"draw\"\nbattery = 30\n"),
+            "{text}"
+        );
+        let settings = draft.settings();
+        assert_eq!(settings.fps, fps(144));
+        assert_eq!(settings.monitors["DISPLAY2"].fps, None);
+        assert_eq!(settings.pause_covered, Some(false));
+        assert_eq!(
+            settings.on_battery,
+            Some(OnBattery::Limit(fps(30).unwrap()))
+        );
+        draft.set_battery(OnBattery::Pause);
+        draft.set_scale(None);
+        draft.set_fps(None, None);
+        assert_eq!((draft.settings().scale, draft.settings().fps), (None, None));
+        draft.follow_main("DISPLAY2");
+        let text = draft.text();
+        assert!(
+            text.contains("battery = \"pause\"\n") && !text.contains("monitor"),
+            "{text}"
+        );
     }
 
     #[test]

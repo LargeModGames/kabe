@@ -73,6 +73,12 @@ impl Test {
         }
     }
 
+    /// Says if input is left. A screen that stands still draws no frame, and the input
+    /// comes with the frames, so the window must ask for them.
+    pub fn waits(&self) -> bool {
+        !self.steps.is_empty() || self.end.is_some()
+    }
+
     /// Puts the input whose time has come into the input of this frame.
     pub fn feed(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         let now = self.start.elapsed();

@@ -1,0 +1,377 @@
+//! The Settings screen: the run, the colours, the monitors and the folders. Each part is a
+//! panel on the ground of the window.
+
+use std::num::NonZeroU32;
+use std::path::Path;
+
+use eframe::egui::{self, Align, Align2, Color32, Layout, Rect, Sense, Stroke, Ui, pos2, vec2};
+use kabe::command::Command;
+use kabe::manifest::Value;
+use kabe::pause::OnBattery;
+
+use super::{App, Shown, rect_at, region};
+use crate::look::Look;
+use crate::widgets::{self, FIELD, TEXT, mono, plain, strong};
+
+/// The width of the label of a row.
+const LABEL: f32 = 268.0;
+
+/// The height of a row.
+const ROW: f32 = 46.0;
+
+/// Where the cells of the monitor table start, from the left of the panel.
+const CELLS: [f32; 5] = [0.0, 96.0, 200.0, 320.0, 398.0];
+
+/// The frame limit of a run that has none in its settings.
+const DEFAULT_FPS: &str = "60";
+
+/// Opens a folder in the file manager of the system.
+fn open(folder: &Path) {
+    let _ = std::fs::create_dir_all(folder);
+    let program = if cfg!(windows) {
+        "explorer"
+    } else {
+        "xdg-open"
+    };
+    let _ = std::process::Command::new(program).arg(folder).spawn();
+}
+
+/// A path as the window shows it: with the short name of the folder of the user in front.
+fn short(path: &Path) -> String {
+    let (variable, name) = if cfg!(windows) {
+        ("APPDATA", "%APPDATA%")
+    } else {
+        ("HOME", "~")
+    };
+    let folder = std::env::var_os(variable).filter(|folder| !folder.is_empty());
+    match folder.and_then(|folder| path.strip_prefix(folder).ok()) {
+        Some(rest) => Path::new(name).join(rest).display().to_string(),
+        None => path.display().to_string(),
+    }
+}
+
+/// A panel: a round frame one step lighter than the ground, with a small title.
+fn panel(ui: &mut Ui, look: &Look, title: &str, add: impl FnOnce(&mut Ui)) {
+    let margin = egui::Margin {
+        left: 18,
+        right: 18,
+        top: 16,
+        bottom: 10,
+    };
+    let frame = egui::Frame::new()
+        .fill(look.lift)
+        .stroke(Stroke::new(1.0, look.hair))
+        .corner_radius(10.0)
+        .inner_margin(margin);
+    frame.show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 0.0;
+        widgets::text(ui, title, strong(12.0), look.dim);
+        ui.add_space(8.0);
+        add(ui);
+    });
+}
+
+/// A row of a panel: its label, then its controls. A row that is not the first one has a
+/// line above it.
+fn row(ui: &mut Ui, look: &Look, first: bool, label: &str, add: impl FnOnce(&mut Ui)) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
+    if !first {
+        let line = Stroke::new(1.0, look.hair);
+        ui.painter().hline(rect.x_range(), rect.top(), line);
+    }
+    let at = rect.left_center();
+    ui.painter()
+        .text(at, Align2::LEFT_CENTER, label, plain(TEXT), look.fg);
+    let controls = Rect::from_min_max(pos2(rect.left() + LABEL, rect.top()), rect.max);
+    region(ui, controls, Layout::left_to_right(Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        add(ui);
+    });
+}
+
+/// Small text that explains a control.
+fn note(ui: &mut Ui, look: &Look, text: &str) {
+    widgets::text(ui, text, plain(12.5), look.dim);
+}
+
+impl App {
+    /// Draws the Settings screen into `body`.
+    pub(super) fn settings_screen(&mut self, ui: &mut Ui, look: &Look, body: Rect) {
+        let top = rect_at(body.left(), body.top(), body.width(), 60.0);
+        let line = Stroke::new(1.0, look.hair);
+        ui.painter().hline(top.x_range(), top.bottom(), line);
+        let bar = rect_at(
+            top.left() + 28.0,
+            top.top() + 13.0,
+            top.width() - 56.0,
+            34.0,
+        );
+        region(ui, bar, Layout::left_to_right(Align::Center), |ui| {
+            self.nav(ui, look)
+        });
+
+        let work = Rect::from_min_max(
+            pos2(body.left() + 24.0, top.bottom() + 14.0),
+            pos2(body.right() - 24.0, body.bottom()),
+        );
+        let width = (work.width() - 14.0) / 2.0;
+        let left = rect_at(work.left(), work.top(), width, work.height());
+        let right = rect_at(left.right() + 14.0, work.top(), width, work.height());
+        region(ui, left, Layout::top_down(Align::Min), |ui| {
+            ui.spacing_mut().item_spacing.y = 14.0;
+            panel(ui, look, "The run", |ui| self.run_rows(ui, look));
+            panel(ui, look, "Colours", |ui| self.colour_rows(ui, look));
+        });
+        region(ui, right, Layout::top_down(Align::Min), |ui| {
+            ui.spacing_mut().item_spacing.y = 14.0;
+            panel(ui, look, "Monitors", |ui| self.monitor_rows(ui, look));
+            panel(ui, look, "Files", |ui| self.file_rows(ui, look));
+        });
+    }
+
+    /// The state of the run, its frame limit, its render scale and its pause rules.
+    fn run_rows(&mut self, ui: &mut Ui, look: &Look) {
+        let settings = self.draft.settings();
+        let (fps, scale) = (settings.fps, settings.scale);
+        let covered = settings.pause_covered.unwrap_or(true);
+        let battery = settings.on_battery.unwrap_or(OnBattery::Pause);
+
+        let run = self
+            .link
+            .state
+            .as_ref()
+            .map(|state| (state.paused, state.scale));
+        let limit = fps.map_or(DEFAULT_FPS.to_string(), |fps| fps.to_string());
+        let title = match run {
+            Some((true, _)) => "Paused".to_string(),
+            Some((false, _)) => format!("Running, at {limit} frames per second"),
+            None => "No run is active".to_string(),
+        };
+        row(ui, look, true, &title, |ui| match run {
+            Some((paused, _)) => {
+                let (action, command) = if paused {
+                    ("Resume", Command::Resume)
+                } else {
+                    ("Pause", Command::Pause)
+                };
+                if widgets::button(ui, look, action, false, 0.0).clicked() {
+                    self.link.send(command);
+                }
+            }
+            None => note(ui, look, "kabe run starts one."),
+        });
+        row(ui, look, false, "Frame limit", |ui| {
+            if let Some(new) = self.count_field(ui, look, "fps", fps, DEFAULT_FPS) {
+                self.draft.set_fps(None, new);
+                self.changed();
+            }
+            note(ui, look, "frames per second");
+        });
+        row(ui, look, false, "Render scale", |ui| {
+            let typed = self.count_field(ui, look, "scale", scale, "100");
+            let percent = |scale: &NonZeroU32| scale.get() <= 100;
+            if let Some(new) = typed.filter(|new| new.as_ref().is_none_or(percent)) {
+                self.draft.set_scale(new);
+                self.changed();
+            }
+            // A run keeps the render scale of its start.
+            let asked = scale.map_or(100, NonZeroU32::get);
+            if run.is_some_and(|(_, running)| running != asked) {
+                note(ui, look, "percent. The run takes it at its next start.");
+            } else {
+                note(
+                    ui,
+                    look,
+                    "percent. A smaller picture that the system stretches.",
+                );
+            }
+        });
+        row(
+            ui,
+            look,
+            false,
+            "When a window covers the wallpaper",
+            |ui| {
+                let on = Some(usize::from(!covered));
+                let choices = ["Pause", "Keep drawing"];
+                if let Some(choice) = widgets::segments(ui, look, "covered", &choices, on, FIELD) {
+                    self.draft.set_covered(choice == 0);
+                    self.changed();
+                }
+            },
+        );
+        row(ui, look, false, "On battery power", |ui| {
+            let (on, limit) = match battery {
+                OnBattery::Pause => (0, None),
+                OnBattery::Draw => (1, None),
+                OnBattery::Limit(limit) => (2, Some(limit)),
+            };
+            let choices = ["Pause", "Keep drawing", "Limit"];
+            let clicked = widgets::segments(ui, look, "battery", &choices, Some(on), FIELD);
+            let typed = self.count_field(ui, look, "battery", limit, "30");
+            let thirty = NonZeroU32::new(30).unwrap_or(NonZeroU32::MIN);
+            let rule = match (clicked, typed) {
+                (Some(0), _) => Some(OnBattery::Pause),
+                (Some(1), _) => Some(OnBattery::Draw),
+                (Some(_), _) => Some(OnBattery::Limit(limit.unwrap_or(thirty))),
+                (None, Some(Some(limit))) => Some(OnBattery::Limit(limit)),
+                (None, _) => None,
+            };
+            if let Some(rule) = rule {
+                self.draft.set_battery(rule);
+                self.changed();
+            }
+        });
+    }
+
+    /// The palette: one colour of each name for each wallpaper that reads it.
+    fn colour_rows(&mut self, ui: &mut Ui, look: &Look) {
+        let text = "One palette for each wallpaper that reads these three names. A wallpaper \
+                    can have its own values in the library. The window of kabe takes these \
+                    colours too.";
+        ui.scope(|ui| {
+            ui.set_max_width(430.0);
+            note(ui, look, text);
+        });
+        ui.add_space(10.0);
+        let palette = [
+            ("Background", "background", look.bg),
+            ("Foreground", "foreground", look.fg),
+            ("Accent", "accent", look.accent),
+        ];
+        for (place, (label, name, colour)) in palette.into_iter().enumerate() {
+            row(ui, look, place == 0, label, |ui| {
+                let now = [colour.r(), colour.g(), colour.b()];
+                let id = format!("values.{name}");
+                if let Some(new) = self.colour_field(ui, look, &id, now) {
+                    self.draft.set_value(None, name, Value::Colour(new));
+                    self.changed();
+                }
+                if place > 0 {
+                    return;
+                }
+                // The strip of the three, as on the page of a wallpaper.
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let (strip, _) = ui.allocate_exact_size(vec2(110.0, 12.0), Sense::hover());
+                    for (place, (_, _, colour)) in palette.into_iter().enumerate() {
+                        let left = strip.left() + 38.0 * place as f32;
+                        widgets::swatch(ui, look, rect_at(left, strip.top(), 34.0, 12.0), colour);
+                    }
+                });
+            });
+        }
+    }
+
+    /// The monitors: what each one draws, and its own frame limit.
+    fn monitor_rows(&mut self, ui: &mut Ui, look: &Look) {
+        if self.view.monitors.is_empty() {
+            note(
+                ui,
+                look,
+                "No monitor is known yet. A run reports its monitors.",
+            );
+            ui.add_space(8.0);
+            return;
+        }
+        let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
+        let titles = ["Monitor", "Size", "Wallpaper", "Frame limit"];
+        for (title, left) in titles.into_iter().zip(CELLS) {
+            let at = pos2(head.left() + left, head.center().y);
+            ui.painter()
+                .text(at, Align2::LEFT_CENTER, title, plain(12.0), look.dim);
+        }
+        let run_fps = self.draft.settings().fps;
+        let run_fps = run_fps.map_or(DEFAULT_FPS.to_string(), |fps| fps.to_string());
+        for place in 0..self.view.monitors.len() {
+            let name = self.view.monitors[place].clone();
+            let size = self.link.state.as_ref().and_then(|state| {
+                let monitor = state.monitors.iter().find(|m| m.name == name)?;
+                Some(format!("{} × {}", monitor.size[0], monitor.size[1]))
+            });
+            let wallpaper = match &self.view.each[place] {
+                Some(Shown::Entry(index)) => self.entries[*index].title.clone(),
+                Some(Shown::Other(path)) => {
+                    let file = path.file_name().unwrap_or(path.as_os_str());
+                    file.to_string_lossy().into_owned()
+                }
+                None => "none".to_string(),
+            };
+            let tables = &self.draft.settings().monitors;
+            let table = tables
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case(&name));
+            let own_fps = table.and_then(|(_, table)| table.fps);
+            let own_wallpaper = table.is_some_and(|(_, table)| table.shader.is_some());
+
+            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
+            let line = Stroke::new(1.0, look.hair);
+            ui.painter().hline(rect.x_range(), rect.top(), line);
+            let cell = |place: usize| pos2(rect.left() + CELLS[place], rect.center().y);
+            let paint = |place: usize, text: &str, font, color: Color32| {
+                let clip = rect_at(
+                    cell(place).x,
+                    rect.top(),
+                    CELLS[place + 1] - CELLS[place] - 8.0,
+                    ROW,
+                );
+                let painter = ui.painter().with_clip_rect(clip);
+                painter.text(cell(place), Align2::LEFT_CENTER, text, font, color);
+            };
+            paint(0, &name, strong(TEXT), look.fg);
+            paint(1, size.as_deref().unwrap_or(""), plain(TEXT), look.fg);
+            paint(2, &wallpaper, plain(TEXT), look.fg);
+            let controls = Rect::from_min_max(pos2(cell(3).x, rect.top()), rect.max);
+            region(ui, controls, Layout::left_to_right(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 14.0;
+                let id = format!("fps.{name}");
+                if let Some(new) = self.count_field(ui, look, &id, own_fps, &run_fps) {
+                    self.draft.set_fps(Some(&name), new);
+                    self.changed();
+                }
+                if !own_wallpaper {
+                    return note(ui, look, "the main wallpaper");
+                }
+                if widgets::button(ui, look, "Back to the main wallpaper", false, 0.0).clicked() {
+                    self.draft.follow_main(&name);
+                    self.apply();
+                }
+            });
+        }
+    }
+
+    /// The folders of the settings file and of the user's own wallpapers.
+    fn file_rows(&mut self, ui: &mut Ui, look: &Look) {
+        let settings = self.file.clone();
+        let wallpapers = self.library.user.clone();
+        let rows = [
+            (
+                "Settings file",
+                settings.clone(),
+                settings.as_deref().and_then(Path::parent),
+            ),
+            (
+                "Your own wallpapers",
+                wallpapers.clone(),
+                wallpapers.as_deref(),
+            ),
+        ];
+        for (place, (label, path, folder)) in rows.into_iter().enumerate() {
+            row(ui, look, place == 0, label, |ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let Some((path, folder)) = path.zip(folder) else {
+                        return note(ui, look, "this system names no folder for it");
+                    };
+                    if widgets::button(ui, look, "Open folder", false, 0.0).clicked() {
+                        open(folder);
+                    }
+                    let text = egui::RichText::new(short(&path));
+                    let text = text.font(mono(12.5)).color(look.dim);
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.add(egui::Label::new(text).truncate());
+                    });
+                });
+            });
+        }
+    }
+}

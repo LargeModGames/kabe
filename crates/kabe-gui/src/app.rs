@@ -1,17 +1,18 @@
 //! The window: what it knows, and what happens to its changes.
 
 mod library;
+mod settings;
 #[cfg(debug_assertions)]
 mod test;
 
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align, Layout, Rect, Stroke, Ui, UiBuilder, pos2, vec2};
 use kabe::command::Command;
 use kabe::library::Library;
-use kabe::settings;
 use kabe::wallpaper::Wallpaper;
 
 use crate::catalog::{self, Entry, Source};
@@ -32,6 +33,15 @@ const FRAME: Duration = Duration::from_millis(16);
 
 /// The answer of the link when no run is there. It is a state, not a fault.
 const NO_RUN: &str = "no run is active";
+
+/// The screens of the window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Screen {
+    /// The live picture, the library and the values of a wallpaper.
+    Library,
+    /// The run, the colours, the monitors and the folders.
+    Settings,
+}
 
 /// What a monitor draws.
 #[derive(Debug, Clone, PartialEq)]
@@ -69,6 +79,7 @@ pub struct App {
     link: Link,
     /// The run got the draft, so it must read its own file again at the end.
     sent: bool,
+    screen: Screen,
     /// The monitor that a click changes. `None` stands for each monitor.
     target: Option<String>,
     /// The part of the library that the drawer shows.
@@ -90,6 +101,17 @@ pub struct App {
     done: bool,
     #[cfg(debug_assertions)]
     test: test::Test,
+}
+
+/// A field for the text of a value.
+struct Field<'a> {
+    /// The name of the field among the fields of the window.
+    id: &'a str,
+    /// The text of an empty field: the value that holds without one.
+    hint: &'a str,
+    width: f32,
+    /// The room at the left of the text, for a block that the caller draws there.
+    left: f32,
 }
 
 /// The draft file of a settings file: beside it, so a path in it means the same.
@@ -116,7 +138,7 @@ impl App {
         let render = render.ok_or("the window has no graphics device")?;
         crate::look::install(&cc.egui_ctx);
         let library = Library::here();
-        let file = settings::user_path(|name| std::env::var_os(name));
+        let file = kabe::settings::user_path(|name| std::env::var_os(name));
         let mut locked = None;
         let saved = match file.as_deref().map(std::fs::read_to_string) {
             Some(Ok(text)) => text,
@@ -150,6 +172,7 @@ impl App {
             locked,
             link,
             sent: false,
+            screen: Screen::Library,
             target: None,
             source: None,
             search: String::new(),
@@ -261,6 +284,68 @@ impl App {
         }
     }
 
+    /// The name of the program and the screens, on the top line of each screen.
+    fn nav(&mut self, ui: &mut Ui, look: &Look) {
+        ui.spacing_mut().item_spacing.x = 26.0;
+        widgets::wide(ui, look, "kabe", 15.0, 0.2, 200.0);
+        for (label, screen) in [("Library", Screen::Library), ("Settings", Screen::Settings)] {
+            if widgets::tab(ui, look, label, self.screen == screen, 14.0, false).clicked() {
+                self.screen = screen;
+            }
+        }
+    }
+
+    /// A field whose text stands for a value. While the field has the keyboard, its text
+    /// stays as it is typed, also when it is no value yet. The result has the text when
+    /// it changed.
+    fn value_field(
+        &mut self,
+        ui: &mut Ui,
+        look: &Look,
+        field: Field<'_>,
+        shown: String,
+    ) -> (Rect, Option<String>) {
+        let mut text = match &self.editing {
+            Some((id, text)) if id == field.id => text.clone(),
+            _ => shown,
+        };
+        let (size, font) = (vec2(field.width, widgets::FIELD), widgets::mono(12.5));
+        let (hint, left) = (field.hint, field.left);
+        let (rect, response) = widgets::text_field(ui, look, &mut text, size, hint, font, left);
+        if response.has_focus() {
+            self.editing = Some((field.id.to_string(), text.clone()));
+        } else if self.editing.as_ref().is_some_and(|(id, _)| id == field.id) {
+            self.editing = None;
+        }
+        (rect, response.changed().then_some(text))
+    }
+
+    /// A field for a whole number above zero. `hint` is the number that holds while the
+    /// field is empty. The result is `Some` when the number changed, with `None` in it for
+    /// an empty field.
+    fn count_field(
+        &mut self,
+        ui: &mut Ui,
+        look: &Look,
+        id: &str,
+        shown: Option<NonZeroU32>,
+        hint: &str,
+    ) -> Option<Option<NonZeroU32>> {
+        let shown = shown.map(|count| count.to_string()).unwrap_or_default();
+        let field = Field {
+            id,
+            hint,
+            width: 64.0,
+            left: 0.0,
+        };
+        let (_, typed) = self.value_field(ui, look, field, shown);
+        let typed = typed?;
+        if typed.trim().is_empty() {
+            return Some(None);
+        }
+        typed.trim().parse().ok().map(Some)
+    }
+
     /// Records a change of a value: it goes on its way when no other one follows it.
     fn changed(&mut self) {
         self.apply_at = Some(Instant::now() + SETTLE);
@@ -362,8 +447,13 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         self.listen();
         #[cfg(debug_assertions)]
-        if let Some(keep) = self.test.finish.take() {
-            self.finish(&ctx, keep);
+        {
+            if let Some(keep) = self.test.finish.take() {
+                self.finish(&ctx, keep);
+            }
+            if self.test.waits() {
+                ctx.request_repaint_after(Duration::from_millis(30));
+            }
         }
         let look = Look::new(&self.draft.settings().values);
         if self.look != Some(look) {
@@ -376,7 +466,14 @@ impl eframe::App for App {
         let split = full.bottom() - FOOT;
         let body = Rect::from_min_max(full.min, pos2(full.right(), split));
         let foot = Rect::from_min_max(pos2(full.left(), split), full.max);
-        self.library_screen(ui, &look, body);
+        match self.screen {
+            Screen::Library => {
+                self.library_screen(ui, &look, body);
+                // The live picture.
+                ctx.request_repaint_after(FRAME);
+            }
+            Screen::Settings => self.settings_screen(ui, &look, body),
+        }
         self.footer(ui, &look, foot);
 
         // The close button of the window counts as OK.
@@ -389,7 +486,6 @@ impl eframe::App for App {
             Some(at) => ctx.request_repaint_after(at - now),
             None => {}
         }
-        ctx.request_repaint_after(FRAME);
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {

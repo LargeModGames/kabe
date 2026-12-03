@@ -240,12 +240,14 @@ pub fn text_field(
     inner.min.x += left;
     let edit = egui::TextEdit::singleline(text)
         .frame(egui::Frame::NONE)
-        .font(font)
+        .font(font.clone())
         .text_color(look.fg)
-        .hint_text(egui::RichText::new(hint).color(look.dim))
+        .hint_text(egui::RichText::new(hint).font(font.clone()).color(look.dim))
         .desired_width(inner.width())
         .margin(egui::Margin::ZERO);
     let response = ui.put(inner, edit);
+    // The next widget starts after the field, not after its text.
+    ui.allocate_rect(rect, Sense::hover());
     field_frame(ui, look, rect, response.has_focus());
     (rect, response)
 }

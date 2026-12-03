@@ -6,7 +6,7 @@ use kabe::command::Command;
 use kabe::manifest::Value;
 use kabe::wallpaper::Wallpaper;
 
-use super::{App, Shown, pixels, rect_at, region};
+use super::{App, Field, Shown, pixels, rect_at, region};
 use crate::catalog::Source;
 use crate::look::Look;
 use crate::widgets::{self, FIELD, TEXT, TILE_LABEL, Tile, mono, plain, strong};
@@ -124,7 +124,7 @@ impl App {
             34.0,
         );
         region(ui, bar, Layout::left_to_right(Align::Center), |ui| {
-            widgets::wide(ui, look, "kabe", 15.0, 0.2, 200.0);
+            self.nav(ui, look);
             // One monitor needs no chooser.
             if self.view.monitors.len() < 2 {
                 return;
@@ -426,19 +426,15 @@ impl App {
         colour: [u8; 3],
     ) -> Option<[u8; 3]> {
         let [red, green, blue] = colour;
-        // The text that is typed stays while it is no colour yet.
-        let mut text = match &self.editing {
-            Some((field, text)) if field == id => text.clone(),
-            _ => format!("#{red:02x}{green:02x}{blue:02x}"),
+        let shown = format!("#{red:02x}{green:02x}{blue:02x}");
+        let field = Field {
+            id,
+            hint: "",
+            width: VALUE,
+            left: 21.0,
         };
-        let size = vec2(VALUE, FIELD);
-        let (rect, response) = widgets::text_field(ui, look, &mut text, size, "", mono(12.5), 21.0);
-        if response.has_focus() {
-            self.editing = Some((id.to_string(), text.clone()));
-        } else if self.editing.as_ref().is_some_and(|(field, _)| field == id) {
-            self.editing = None;
-        }
-        let typed = response.changed().then(|| parse_colour(&text)).flatten();
+        let (rect, typed) = self.value_field(ui, look, field, shown);
+        let typed = typed.and_then(|text| parse_colour(&text));
 
         let block = rect_at(rect.left() + 8.0, rect.center().y - 6.5, 13.0, 13.0);
         widgets::swatch(ui, look, block, Color32::from_rgb(red, green, blue));
