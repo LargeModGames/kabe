@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use kabe::command::{self, Command, ERROR, State};
 use kabe::pacing::Pacer;
 use kabe::pause::{Paused, Rules};
-use kabe::shader::{Uniforms, wrapped_time};
+use kabe::shader::{Uniforms, local_date, wrapped_time};
 use kabe::surface::{FULL_SCALE, Target, scaled};
 use wgpu::rwh::{RawDisplayHandle, RawWindowHandle, Win32WindowHandle, WindowsDisplayHandle};
 use windows::Win32::Foundation::{
@@ -216,6 +216,7 @@ impl Output {
             time: wrapped_time(now - start),
             delta: (now - self.last).as_secs_f32(),
             frame: self.frames,
+            date: local_date(),
         };
         if self.target.draw(&uniforms).map_err(|e| e.to_string())? {
             self.frames = self.frames.wrapping_add(1);

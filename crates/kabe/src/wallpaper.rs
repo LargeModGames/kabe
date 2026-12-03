@@ -6,7 +6,7 @@ use std::time::Duration;
 use crate::manifest;
 use crate::render::{self, Renderer, STILL_FORMAT};
 use crate::settings::Values;
-use crate::shader::{self, Language, Source, Uniforms, wrapped_time};
+use crate::shader::{self, Language, Source, Uniforms, local_date, wrapped_time};
 
 /// A wallpaper that is read and checked: its shader text and the values of its manifest.
 pub struct Wallpaper {
@@ -119,6 +119,7 @@ impl Wallpaper {
             time: wrapped_time(Duration::from_secs(time.into())),
             delta: 1.0 / 60.0,
             frame: time.saturating_mul(60),
+            date: local_date(),
         };
         renderer.still(size, &uniforms).map_err(|e| e.to_string())
     }

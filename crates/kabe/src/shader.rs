@@ -4,6 +4,7 @@ use std::fmt::{self, Write};
 use std::path::Path;
 use std::time::Duration;
 
+use chrono::{Datelike, Timelike};
 use wgpu::naga;
 
 /// Language of a wallpaper shader.
@@ -12,7 +13,7 @@ pub enum Language {
     /// WGSL that defines `main_image` and reads the uniform block `kabe`.
     Wgsl,
     /// GLSL in the Shadertoy form: it defines `mainImage` and reads `iResolution`, `iTime`,
-    /// `iTimeDelta`, `iFrame` and `iMouse`.
+    /// `iTimeDelta`, `iFrame`, `iMouse` and `iDate`.
     Glsl,
 }
 
@@ -86,7 +87,7 @@ impl<'a> Source<'a> {
 }
 
 /// Byte size of the packed `struct Kabe` uniform buffer.
-pub const UNIFORM_SIZE: usize = 32;
+pub const UNIFORM_SIZE: usize = 48;
 
 /// Vertex entry point name defined in [`VERTEX_WGSL`].
 pub const VERTEX_ENTRY: &str = "kabe_vs";
@@ -108,6 +109,7 @@ struct Kabe {
     time: f32,
     delta: f32,
     frame: u32,
+    date: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> kabe: Kabe;
@@ -127,6 +129,7 @@ layout(set = 0, binding = 0) uniform Kabe {
     float kabe_time;
     float kabe_delta;
     uint kabe_frame;
+    vec4 kabe_date;
 };
 layout(location = 0) out vec4 kabe_color;
 vec3 iResolution;
@@ -134,6 +137,7 @@ float iTime;
 float iTimeDelta;
 int iFrame;
 vec4 iMouse;
+vec4 iDate;
 ";
 
 /// GLSL text after the user shader. Shadertoy has its origin at the bottom left and
@@ -145,6 +149,7 @@ void main() {
     iTimeDelta = kabe_delta;
     iFrame = int(kabe_frame);
     iMouse = vec4(kabe_mouse.x, kabe_resolution.y - kabe_mouse.y, 0.0, 0.0);
+    iDate = vec4(kabe_date.x, kabe_date.y - 1.0, kabe_date.zw);
     vec4 kabe_out = vec4(0.0);
     mainImage(kabe_out, vec2(gl_FragCoord.x, kabe_resolution.y - gl_FragCoord.y));
     kabe_color = vec4(kabe_out.rgb, 1.0);
@@ -164,6 +169,23 @@ pub struct Uniforms {
     pub delta: f32,
     /// Zero-based frame counter.
     pub frame: u32,
+    /// The local date and time, from [`local_date`].
+    pub date: [f32; 4],
+}
+
+/// The local date and time for the `date` uniform: the year, the month from 1, the day of
+/// the month, and the seconds since midnight.
+#[must_use]
+pub fn local_date() -> [f32; 4] {
+    let now = chrono::Local::now();
+    let seconds =
+        f64::from(now.num_seconds_from_midnight()) + f64::from(now.timestamp_subsec_nanos()) / 1e9;
+    [
+        now.year() as f32,
+        now.month() as f32,
+        now.day() as f32,
+        seconds as f32,
+    ]
 }
 
 /// The `time` uniform starts again at zero after this many seconds.
@@ -224,7 +246,7 @@ pub fn build(source: Source<'_>) -> String {
     text
 }
 
-/// Packs uniform values into the 32-byte WGSL layout of `struct Kabe`.
+/// Packs uniform values into the 48-byte WGSL layout of `struct Kabe`.
 #[must_use]
 pub fn pack_uniforms(uniforms: &Uniforms) -> [u8; UNIFORM_SIZE] {
     let mut bytes = [0u8; UNIFORM_SIZE];
@@ -235,6 +257,9 @@ pub fn pack_uniforms(uniforms: &Uniforms) -> [u8; UNIFORM_SIZE] {
     bytes[16..20].copy_from_slice(&uniforms.time.to_le_bytes());
     bytes[20..24].copy_from_slice(&uniforms.delta.to_le_bytes());
     bytes[24..28].copy_from_slice(&uniforms.frame.to_le_bytes());
+    for (part, bytes) in uniforms.date.iter().zip(bytes[32..].as_chunks_mut::<4>().0) {
+        *bytes = part.to_le_bytes();
+    }
     bytes
 }
 
@@ -349,9 +374,10 @@ mod tests {
             time: 12.75,
             delta: 0.015_625,
             frame: 42,
+            date: [2026.0, 12.0, 3.0, 61_200.5],
         };
         let packed = pack_uniforms(&uniforms);
-        let mut expected = [0u8; 32];
+        let mut expected = [0u8; 48];
         expected[0..4].copy_from_slice(&1920.0_f32.to_le_bytes());
         expected[4..8].copy_from_slice(&1080.0_f32.to_le_bytes());
         expected[8..12].copy_from_slice(&123.5_f32.to_le_bytes());
@@ -360,6 +386,10 @@ mod tests {
         expected[20..24].copy_from_slice(&0.015_625_f32.to_le_bytes());
         expected[24..28].copy_from_slice(&42_u32.to_le_bytes());
         expected[28..32].copy_from_slice(&[0, 0, 0, 0]);
+        expected[32..36].copy_from_slice(&2026.0_f32.to_le_bytes());
+        expected[36..40].copy_from_slice(&12.0_f32.to_le_bytes());
+        expected[40..44].copy_from_slice(&3.0_f32.to_le_bytes());
+        expected[44..48].copy_from_slice(&61_200.5_f32.to_le_bytes());
         assert_eq!(packed, expected);
     }
 
@@ -634,7 +664,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
                 &build(Source::glsl(GLSL_VALID)),
             )
             .unwrap();
-        let expected = (vec![0, 8, 16, 20, 24], UNIFORM_SIZE as u32);
+        let expected = (vec![0, 8, 16, 20, 24, 32], UNIFORM_SIZE as u32);
         assert_eq!(kabe_layout(&wgsl), expected);
         assert_eq!(kabe_layout(&glsl), expected);
     }

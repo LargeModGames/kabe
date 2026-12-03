@@ -14,7 +14,7 @@ use kabe::command::{self, Command, ERROR, State};
 use kabe::pacing::Pacer;
 use kabe::pause::{OnBattery, Paused, Rules};
 use kabe::power;
-use kabe::shader::{Uniforms, wrapped_time};
+use kabe::shader::{Uniforms, local_date, wrapped_time};
 use kabe::surface::{FULL_SCALE, Target, scaled};
 use smithay_client_toolkit::compositor::{CompositorHandler, CompositorState, FrameCallbackData};
 use smithay_client_toolkit::dispatch2::Dispatch2;
@@ -291,6 +291,7 @@ impl App {
                 time: wrapped_time(now - self.start),
                 delta: (now - output.last).as_secs_f32(),
                 frame: output.frames,
+                date: local_date(),
             };
             let Some(target) = &mut output.target else {
                 continue;

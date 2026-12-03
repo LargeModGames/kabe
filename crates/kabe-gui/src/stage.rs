@@ -8,7 +8,7 @@ use eframe::egui::{self, ColorImage, TextureHandle, TextureId, TextureOptions};
 use eframe::egui_wgpu::RenderState;
 use eframe::wgpu;
 use kabe::render::{Renderer, STILL_FORMAT};
-use kabe::shader::{Language, Source, Uniforms, wrapped_time};
+use kabe::shader::{Language, Source, Uniforms, local_date, wrapped_time};
 use kabe::wallpaper::Wallpaper;
 
 /// A number that differs when the shader text or a value of a wallpaper differs.
@@ -120,6 +120,7 @@ impl Stage {
             time: wrapped_time(now - self.start),
             delta: (now - self.last).as_secs_f32(),
             frame: self.frames,
+            date: local_date(),
         };
         renderer.render(self.texture.as_ref()?, &uniforms).ok()?;
         self.last = now;

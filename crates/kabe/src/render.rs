@@ -445,6 +445,7 @@ mod tests {
             time: 1.0,
             delta: 0.0,
             frame: 0,
+            date: [0.0; 4],
         };
         let pixels = renderer.still([3, 2], &uniforms).unwrap();
         // The centre of the first pixel is at x = 0.5, so its red is 0.5 / 4.
@@ -487,6 +488,7 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
             time: 0.0,
             delta: 0.0,
             frame: 0,
+            date: [0.0; 4],
         };
         renderer.render(&texture, &uniforms).unwrap();
 
@@ -529,6 +531,7 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
             time: 0.8,
             delta: 0.0,
             frame: 200,
+            date: [0.0; 4],
         };
         renderer.render(&texture, &uniforms).unwrap();
 
@@ -563,6 +566,7 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
             time: 0.0,
             delta: 0.0,
             frame: 0,
+            date: [0.0; 4],
         };
         assert_eq!(
             renderer.render(&wrong_texture, &uniforms),
@@ -607,6 +611,7 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
             time: 0.0,
             delta: 0.0,
             frame: 0,
+            date: [0.0; 4],
         };
         renderer.render(&texture, &uniforms).unwrap();
         let pixels = read_rgba8_pixels(&gpu.device, &gpu.queue, &texture);
@@ -660,6 +665,7 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
             time: 0.0,
             delta: 0.0,
             frame: 0,
+            date: [0.0; 4],
         };
         renderer.render(&texture, &uniforms).unwrap();
         let pixels = read_rgba8_pixels(&gpu.device, &gpu.queue, &texture);
@@ -698,6 +704,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
             time: 0.0,
             delta: 0.0,
             frame: 0,
+            date: [0.0; 4],
         };
         let pixels = draw_glsl(&gpu, source, [2, 2], &uniforms);
         assert_eq!(pixels, vec![[51, 102, 153, 255]; 4]);
@@ -720,6 +727,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
             time: 0.0,
             delta: 0.0,
             frame: 0,
+            date: [0.0; 4],
         };
         let pixels = draw_glsl(&gpu, source, [2, 4], &uniforms);
         let expected: Vec<[u8; 4]> = [223, 159, 96, 32]
@@ -752,12 +760,46 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
             time: 0.2,
             delta: 0.4,
             frame: 200,
+            date: [0.0; 4],
         };
         let pixels = draw_glsl(&gpu, source, [3, 1], &uniforms);
         assert_eq!(
             pixels,
             vec![[64, 32, 255, 255], [10, 20, 0, 255], [51, 102, 200, 255]]
         );
+    }
+
+    #[test]
+    fn the_date_reaches_both_languages_and_glsl_counts_the_month_from_zero() {
+        let Some(gpu) = shared_gpu() else {
+            eprintln!("skipping GPU date test: no compatible adapter found");
+            return;
+        };
+        let uniforms = Uniforms {
+            resolution: [1.0, 1.0],
+            mouse: [0.0, 0.0],
+            time: 0.0,
+            delta: 0.0,
+            frame: 0,
+            date: [2026.0, 12.0, 3.0, 51.0],
+        };
+        let wgsl = "\
+fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
+    return vec4<f32>(kabe.date.x - 2000.0, kabe.date.yz, 255.0) / 255.0;
+}
+";
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let source = Source::wgsl(wgsl);
+        let renderer =
+            Renderer::new(gpu.device.clone(), gpu.queue.clone(), format, source).unwrap();
+        assert_eq!(renderer.still([1, 1], &uniforms).unwrap(), [26, 12, 3, 255]);
+
+        let glsl = "\
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    fragColor = vec4(iDate.yzw / 255.0, 1.0);
+}
+";
+        assert_eq!(draw_glsl(&gpu, glsl, [1, 1], &uniforms), [[11, 3, 51, 255]]);
     }
 
     #[test]
@@ -794,6 +836,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
             time: 0.0,
             delta: 0.0,
             frame: 0,
+            date: [0.0; 4],
         };
         renderer.render(&texture, &uniforms).unwrap();
         let pixels = read_rgba8_pixels(&gpu.device, &gpu.queue, &texture);

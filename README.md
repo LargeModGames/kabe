@@ -259,12 +259,16 @@ A WGSL wallpaper shader defines `main_image`. It reads the uniform block `kabe`:
 // kabe.time: f32              seconds since the start, back at 0 after each hour
 // kabe.delta: f32             seconds since the previous frame
 // kabe.frame: u32             frame counter
+// kabe.date: vec4<f32>        year, month (1 to 12), day, seconds since midnight
 
 fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
     let uv = frag_coord / kabe.resolution;
     return vec4<f32>(uv, 0.5 + 0.5 * sin(kabe.time), 1.0);
 }
 ```
+
+`kabe.date` has the local time of the system, so a shader can draw a clock or follow the
+time of day. `kabe shot` takes the time of the moment of the shot.
 
 ### GLSL in the Shadertoy form
 
@@ -277,6 +281,7 @@ A GLSL wallpaper shader is one pass in the form that Shadertoy uses. It defines
 // iTime: float        seconds since the start, back at 0 after each hour
 // iTimeDelta: float   seconds since the previous frame
 // iFrame: int         frame counter
+// iDate: vec4         year, month (0 to 11), day, seconds since midnight
 
 void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     vec2 uv = fragCoord / iResolution.xy;
@@ -284,10 +289,10 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
 }
 ```
 
-As on Shadertoy, `fragCoord` and `iMouse` have their origin at the bottom left, and the
-alpha value of `fragColor` is not used. The differences from Shadertoy:
+As on Shadertoy, `fragCoord` and `iMouse` have their origin at the bottom left, the month
+of `iDate` counts from 0, and the alpha value of `fragColor` is not used. The differences from Shadertoy:
 
-- Only the five inputs above exist. kabe has no textures and no buffers yet, so a shader
+- Only the six inputs above exist. kabe has no textures and no buffers yet, so a shader
   that reads `iChannel0` to `iChannel3` does not run.
 - kabe does not know the mouse buttons. `iMouse.xy` follows the pointer all the time,
   and a shader never sees a click.

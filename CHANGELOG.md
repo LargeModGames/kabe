@@ -56,3 +56,5 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
   back what was there. The window starts and stops the run, sets the start at login, and
   adds own wallpapers to the library. It says when a pause rule holds a monitor, as on
   battery power.
+- `kabe.date` in WGSL and `iDate` in GLSL give a shader the local date and time: the year,
+  the month, the day and the seconds since midnight.
