@@ -1,0 +1,12 @@
+name = "Survey Sheet: Massif (Gruvbox)"
+author = "LargeModGames"
+license = "GPL-3.0-or-later"
+shader = "survey-massif.wgsl"
+
+[define]
+# The colours of the theme.
+background = "#282828"
+foreground = "#ebdbb2"
+accent = "#fabd2f"
+# How fast the picture moves. 1 is the slowest: the slow hand turns once in the hour.
+speed = 6.0
