@@ -1,6 +1,7 @@
 //! Core shader host for kabe.
 
 pub mod command;
+pub mod library;
 pub mod manifest;
 pub mod pacing;
 pub mod pause;

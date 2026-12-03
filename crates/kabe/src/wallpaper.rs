@@ -28,6 +28,12 @@ impl Wallpaper {
         let shader = manifest.as_ref().map_or(path, |m| m.shader.clone());
         let name = shader.display();
         let language = Language::from_path(&shader).ok_or_else(|| {
+            if !shader.exists() {
+                return format!(
+                    "cannot find the wallpaper {name}: no file or folder has this path, and no \
+                     wallpaper of the library has this name"
+                );
+            }
             format!(
                 "cannot tell what {name} is: a shader file ends in .wgsl, .glsl or .frag, and a \
                  wallpaper is a folder with {}",

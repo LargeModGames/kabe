@@ -107,8 +107,9 @@ Usage: kabe run [WALLPAPER] [--fps N] [--seconds N] [--covered RULE]
 
 Commands:
   run [WALLPAPER]      draw a wallpaper on each monitor: a WGSL shader (.wgsl),
-                       a GLSL shader in the Shadertoy form (.glsl, .frag), or
-                       a folder with wallpaper.toml
+                       a GLSL shader in the Shadertoy form (.glsl, .frag), a
+                       folder with wallpaper.toml, or the name of a wallpaper
+                       of the library
   shot <WALLPAPER> <PICTURE>
                        draw one frame with no window and save it as a PNG
                        picture
@@ -134,6 +135,12 @@ Options for run:
 Options for shot:
       --size WxH       the size of the picture in pixels (default 480x270)
       --time S         the time of the frame in whole seconds (default 10)
+
+Library:
+  A wallpaper with no folder part, as in `kabe run survey-massif`, is a name
+  of the library: a folder in %APPDATA%\\kabe\\wallpapers (Windows) or in
+  ~/.local/share/kabe/wallpapers (Linux), or one of the wallpapers that come
+  with kabe. ./NAME is always a path.
 
 Settings:
   The file kabe.toml in %APPDATA%\\kabe (Windows) or ~/.config/kabe (Linux)
@@ -342,6 +349,7 @@ mod tests {
             "--battery",
             "--scale",
             "--config",
+            "Library:",
         ] {
             assert!(HELP.contains(text), "{text}");
         }

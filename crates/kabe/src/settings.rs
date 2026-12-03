@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+use crate::library::Library;
 use crate::pause::OnBattery;
 use crate::surface::FULL_SCALE;
 
@@ -134,8 +135,9 @@ pub(crate) fn plain_path(shader: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Reads a settings file. A shader path in it counts from the folder of the file.
-pub fn load(path: &Path) -> Result<Settings, std::io::Error> {
+/// Reads a settings file. A `shader` value in it is a name of `library`, or a path that counts
+/// from the folder of the file.
+pub fn load(path: &Path, library: &Library) -> Result<Settings, std::io::Error> {
     let text = std::fs::read_to_string(path)?;
     let mut settings = parse(&text).map_err(std::io::Error::other)?;
     if let Some(folder) = path.parent() {
@@ -144,7 +146,7 @@ pub fn load(path: &Path) -> Result<Settings, std::io::Error> {
             .values_mut()
             .map(|monitor| &mut monitor.shader);
         for shader in own.chain([&mut settings.shader]).flatten() {
-            *shader = folder.join(&*shader);
+            *shader = library.locate(shader, folder);
         }
     }
     Ok(settings)
@@ -152,20 +154,30 @@ pub fn load(path: &Path) -> Result<Settings, std::io::Error> {
 
 /// The settings file of the user, from the environment that `var` reads.
 pub fn user_path(var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    let config = user_folder(var, "XDG_CONFIG_HOME", ".config")?;
+    Some(config.join("kabe").join("kabe.toml"))
+}
+
+/// A folder of the user: `%APPDATA%` on Windows, and on Linux the folder that the variable
+/// `xdg` names, or `fallback` in the home folder.
+pub(crate) fn user_folder(
+    var: impl Fn(&str) -> Option<OsString>,
+    xdg: &str,
+    fallback: &str,
+) -> Option<PathBuf> {
     let set = |name| {
         var(name)
             .filter(|value| !value.is_empty())
             .map(PathBuf::from)
     };
-    let config = if cfg!(windows) {
+    if cfg!(windows) {
         set("APPDATA")
     } else {
         // A value that is not absolute does not count, as the XDG specification says.
-        set("XDG_CONFIG_HOME")
-            .filter(|config| config.is_absolute())
-            .or_else(|| Some(set("HOME")?.join(".config")))
-    };
-    Some(config?.join("kabe").join("kabe.toml"))
+        set(xdg)
+            .filter(|folder| folder.is_absolute())
+            .or_else(|| Some(set("HOME")?.join(fallback)))
+    }
 }
 
 #[cfg(test)]
@@ -305,8 +317,8 @@ mod tests {
         let file = folder.join("kabe.toml");
         let text = "shader = \"shaders/a.glsl\"\n[monitor.DISPLAY2]\nshader = \"b.wgsl\"\n";
         std::fs::write(&file, text).unwrap();
-        let settings = load(&file);
-        let missing = load(&folder.join("no.toml"));
+        let settings = load(&file, &Library::default());
+        let missing = load(&folder.join("no.toml"), &Library::default());
         let _ = std::fs::remove_dir_all(&folder);
         let settings = settings.unwrap();
         assert_eq!(settings.shader, Some(folder.join("shaders/a.glsl")));
@@ -315,6 +327,30 @@ mod tests {
             Some(folder.join("b.wgsl"))
         );
         assert_eq!(missing.unwrap_err().kind(), std::io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn a_shader_name_comes_from_the_library() {
+        let folder = std::env::temp_dir().join(format!("kabe-named-{}", std::process::id()));
+        let library = Library {
+            user: Some(folder.join("wallpapers")),
+            shipped: None,
+        };
+        std::fs::create_dir_all(folder.join("wallpapers/massif")).unwrap();
+        let file = folder.join("kabe.toml");
+        let text = "shader = \"massif\"\n[monitor.DISPLAY2]\nshader = \"./massif\"\n";
+        std::fs::write(&file, text).unwrap();
+        let settings = load(&file, &library);
+        let _ = std::fs::remove_dir_all(&folder);
+        let settings = settings.unwrap();
+        assert_eq!(
+            settings.shader,
+            Some(folder.join("wallpapers").join("massif"))
+        );
+        assert_eq!(
+            settings.monitors["DISPLAY2"].shader,
+            Some(folder.join("./massif"))
+        );
     }
 
     #[test]

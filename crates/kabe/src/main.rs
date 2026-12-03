@@ -8,13 +8,14 @@ mod wayland;
 mod win32;
 
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 #[cfg(any(windows, target_os = "linux"))]
 use kabe::command::send;
 use kabe::command::{self, Command};
+use kabe::library::Library;
 use kabe::settings::{self, Settings};
 use kabe::wallpaper::Wallpaper;
 
@@ -69,13 +70,18 @@ fn main() -> ExitCode {
     }
 }
 
+/// The path of the wallpaper that an argument of the command line names.
+fn named(library: &Library, wallpaper: &Path) -> PathBuf {
+    library.locate(wallpaper, Path::new(""))
+}
+
 /// Reads the settings file `config`, or the one of the user when there is one.
-fn file_settings(config: Option<&Path>) -> Result<Settings, String> {
+fn file_settings(config: Option<&Path>, library: &Library) -> Result<Settings, String> {
     let user = || settings::user_path(|name| std::env::var_os(name));
     let Some(path) = config.map(Path::to_path_buf).or_else(user) else {
         return Ok(Settings::default());
     };
-    match settings::load(&path) {
+    match settings::load(&path, library) {
         Ok(settings) => Ok(settings),
         Err(error) if config.is_none() && error.kind() == ErrorKind::NotFound => {
             Ok(Settings::default())
@@ -87,8 +93,11 @@ fn file_settings(config: Option<&Path>) -> Result<Settings, String> {
     }
 }
 
-fn run_shader(options: args::Run) -> Result<(), String> {
-    let file = file_settings(options.config.as_deref())?;
+fn run_shader(mut options: args::Run) -> Result<(), String> {
+    let library = Library::here();
+    let file = file_settings(options.config.as_deref(), &library)?;
+    let given = &mut options.settings.shader;
+    *given = given.take().map(|shader| named(&library, &shader));
     let plan = args::resolve(options.settings, file)?;
     let (rules, scale) = (plan.rules, plan.scale);
     let show = Show::load(plan)?;
@@ -106,7 +115,8 @@ fn shot(options: args::Shot) -> Result<(), String> {
             "the picture needs a name that ends in .png: {picture}"
         ));
     }
-    let pixels = Wallpaper::load(options.wallpaper)?.still(options.size, options.time)?;
+    let wallpaper = named(&Library::here(), &options.wallpaper);
+    let pixels = Wallpaper::load(wallpaper)?.still(options.size, options.time)?;
     std::fs::write(&options.picture, kabe::png::encode(options.size, &pixels))
         .map_err(|e| format!("cannot write {picture}: {e}"))
 }
@@ -114,7 +124,7 @@ fn shot(options: args::Shot) -> Result<(), String> {
 /// Sends a command to the run that is active and prints its answer.
 fn tell(mut command: Command) -> Result<(), String> {
     if let Command::Set { wallpaper, .. } = &mut command {
-        *wallpaper = std::path::absolute(&*wallpaper)
+        *wallpaper = std::path::absolute(named(&Library::here(), wallpaper))
             .map_err(|e| format!("cannot use {}: {e}", wallpaper.display()))?;
         // The run reads the wallpaper again. This gives an error of it with no run needed.
         Wallpaper::load(wallpaper.clone())?;
