@@ -2,7 +2,10 @@
 
 use std::fmt;
 use std::num::NonZeroU64;
+use std::sync::Arc;
 
+use crate::media::{self, Cover};
+use crate::picture::{self, Picture};
 use crate::shader::{self, Language, ShaderError, Source, Uniforms};
 use crate::text::{Layer, Line};
 
@@ -101,6 +104,9 @@ pub struct Renderer {
     lines: Vec<Line>,
     /// Draws `lines`. A wallpaper with no text has none.
     layer: Option<Layer>,
+    pictures: Vec<Picture>,
+    /// Draws `pictures`. A wallpaper with no picture has none.
+    picture_layer: Option<picture::Layer>,
 }
 
 impl Renderer {
@@ -158,8 +164,11 @@ impl Renderer {
             media: reads_media(source),
             lines: Vec::new(),
             layer: None,
+            pictures: Vec::new(),
+            picture_layer: None,
         };
         renderer.set_lines(source.lines);
+        renderer.set_pictures(source.pictures);
         Ok(renderer)
     }
 
@@ -172,12 +181,19 @@ impl Renderer {
         }
     }
 
+    fn set_pictures(&mut self, pictures: &[Picture]) {
+        self.pictures = pictures.to_vec();
+        let layer = || picture::Layer::new(&self.device, self.format);
+        self.picture_layer = (!pictures.is_empty()).then(layer);
+    }
+
     /// Replaces the active wallpaper shader after validating the new source.
     pub fn set_shader(&mut self, source: Source<'_>) -> Result<(), RenderError> {
         shader::validate(source)?;
         self.pipeline = create_pipeline(&self.device, &self.pipeline_layout, self.format, source)?;
         self.media = reads_media(source);
         self.set_lines(source.lines);
+        self.set_pictures(source.pictures);
         Ok(())
     }
 
@@ -193,6 +209,21 @@ impl Renderer {
         target: &wgpu::Texture,
         uniforms: &Uniforms,
     ) -> Result<(), RenderError> {
+        let cover = if self.pictures.is_empty() {
+            None
+        } else {
+            media::cover()
+        };
+        self.render_with(target, uniforms, cover)
+    }
+
+    /// Draws one frame with `cover` as the cover of the playing track.
+    fn render_with(
+        &mut self,
+        target: &wgpu::Texture,
+        uniforms: &Uniforms,
+        cover: Option<Arc<Cover>>,
+    ) -> Result<(), RenderError> {
         if target.format() != self.format {
             return Err(RenderError::FormatMismatch {
                 expected: self.format,
@@ -206,8 +237,11 @@ impl Renderer {
         };
         let bytes = shader::pack_uniforms(uniforms, media);
         self.queue.write_buffer(&self.uniform_buffer, 0, &bytes);
+        let size = [target.width(), target.height()];
+        if let Some(layer) = &mut self.picture_layer {
+            layer.prepare(&self.device, &self.queue, &self.pictures, size, cover);
+        }
         if let Some(layer) = &mut self.layer {
-            let size = [target.width(), target.height()];
             layer
                 .prepare(&self.device, &self.queue, &self.lines, size)
                 .map_err(RenderError::Pipeline)?;
@@ -239,6 +273,9 @@ impl Renderer {
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.bind_group, &[]);
             pass.draw(0..3, 0..1);
+            if let Some(layer) = &self.picture_layer {
+                layer.draw(&mut pass);
+            }
             if let Some(layer) = &self.layer {
                 layer.draw(&mut pass).map_err(RenderError::Pipeline)?;
             }
@@ -893,6 +930,59 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         renderer.set_shader(Source::wgsl(black)).unwrap();
         let rows = lit(renderer.still([64, 32], &uniforms).unwrap());
         assert!(rows.iter().all(|lit| !lit), "{rows:?}");
+    }
+
+    #[test]
+    fn the_cover_draws_in_its_square_with_round_corners_and_not_without_a_cover() {
+        let Some(gpu) = shared_gpu() else {
+            eprintln!("skipping GPU picture test: no compatible adapter found");
+            return;
+        };
+        let black =
+            "fn main_image(p: vec2<f32>) -> vec4<f32> { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }";
+        let picture = Picture {
+            at: [100.0, 0.0],
+            size: 50.0,
+            align: crate::text::Align::Right,
+            round: 100.0,
+        };
+        let source = Source {
+            pictures: std::slice::from_ref(&picture),
+            ..Source::wgsl(black)
+        };
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let mut renderer =
+            Renderer::new(gpu.device.clone(), gpu.queue.clone(), format, source).unwrap();
+        let uniforms = Uniforms {
+            resolution: [32.0, 16.0],
+            mouse: [0.0, 0.0],
+            time: 0.0,
+            delta: 0.0,
+            frame: 0,
+            date: [0.0; 4],
+        };
+        // A cover that is wider than high: red, with a green band at its left end.
+        let pixels = (0..16 * 8).flat_map(|i| match i % 16 {
+            0..4 => [0, 255, 0, 255],
+            _ => [255, 0, 0, 255],
+        });
+        let cover = Arc::new(Cover {
+            size: [16, 8],
+            pixels: pixels.collect(),
+        });
+        let texture = create_offscreen_texture(&gpu.device, 32, 16, format);
+        let mut draw = |cover| {
+            renderer.render_with(&texture, &uniforms, cover).unwrap();
+            read_rgba8_pixels(&gpu.device, &gpu.queue, &texture)
+        };
+        let pixels = draw(Some(cover));
+        let at = |x: usize, y: usize| pixels[y * 32 + x];
+        // The square is the right half of the top rows: the middle of the cover, as a disc.
+        assert_eq!(at(28, 4), [255, 0, 0, 255]);
+        assert_eq!(at(17, 1), [0, 0, 0, 255]);
+        assert_eq!(at(20, 4), [0, 0, 0, 255]);
+        assert_eq!(at(28, 12), [0, 0, 0, 255]);
+        assert!(draw(None).iter().all(|pixel| *pixel == [0, 0, 0, 255]));
     }
 
     #[test]

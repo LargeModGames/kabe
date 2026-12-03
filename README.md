@@ -236,6 +236,25 @@ browser, mpv with its MPRIS plugin. When more than one player runs, kabe takes t
 that plays. kabe looks once a second, and only when a wallpaper shows the track. On
 Windows these parts are empty for now.
 
+A table `[[picture]]` puts the cover of the playing track over the shader, under the text:
+
+```toml
+[[picture]]
+picture = "media.art"  # the cover of the playing track: the only picture for now
+x = 3                  # percent of the picture width, from the left
+y = 73                 # the top of the cover, in percent of the picture height
+size = 10              # the side of the cover, in percent of the shorter side
+align = "left"         # the point of the cover at x: "left" (default), "centre" or "right"
+round = 8              # how round the corners are: 0 (default) is a square, 100 a circle
+```
+
+`picture`, `x`, `y` and `size` are needed. The cover is a square: kabe takes the middle of
+a cover that is not one. It is not there while no player has a track, and while the player
+names no cover or kabe cannot load it. A player names its cover as a file or as an address
+of the web. For an address of the web, kabe downloads the cover: this is the only time that
+`kabe` uses the network, and it does so only for a wallpaper with such a table, one time
+for each track. The covers work for JPEG, PNG and WebP.
+
 ### The library
 
 A wallpaper folder in the library has a name: the name of its folder. `kabe run`, `kabe

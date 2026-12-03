@@ -6,6 +6,7 @@ pub mod manifest;
 pub mod media;
 pub mod pacing;
 pub mod pause;
+pub mod picture;
 pub mod png;
 pub mod power;
 pub mod render;

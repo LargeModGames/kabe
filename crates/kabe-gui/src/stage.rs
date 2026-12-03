@@ -17,7 +17,7 @@ pub fn key(source: Source<'_>) -> u64 {
     (source.language == Language::Glsl).hash(&mut hasher);
     source.defines.hash(&mut hasher);
     source.text.hash(&mut hasher);
-    format!("{:?}", source.lines).hash(&mut hasher);
+    format!("{:?}{:?}", source.lines, source.pictures).hash(&mut hasher);
     hasher.finish()
 }
 
@@ -243,6 +243,7 @@ mod tests {
             defines,
             text,
             lines: &[],
+            pictures: &[],
         };
         let base = key(source(&values, "a"));
         assert_eq!(base, key(source(&values, "a")));

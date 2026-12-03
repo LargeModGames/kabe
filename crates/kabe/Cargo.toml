@@ -14,6 +14,8 @@ readme = "../../README.md"
 workspace = true
 
 [dependencies]
+# Decodes the cover of the playing track.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 glyphon = "0.12"
 pollster = "1"
@@ -22,6 +24,8 @@ toml = { version = "1", default-features = false, features = ["std", "serde", "p
 wgpu = { version = "=30.0.2", default-features = false, features = ["std", "dx12", "vulkan", "wgsl", "glsl"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# Downloads the cover of the playing track.
+ureq = { version = "3", default-features = false, features = ["rustls"] }
 # The playing track of the system, over D-Bus (MPRIS).
 zbus = { version = "6", default-features = false, features = ["default-rt"] }
 # `system` links libwayland-client: Vulkan needs its wl_display and wl_surface pointers.

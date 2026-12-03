@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+use crate::picture;
 use crate::settings::{Values, plain_path};
 use crate::shader::Language;
 use crate::text::{self, Align, Line};
@@ -32,6 +33,29 @@ pub struct Manifest {
     /// The lines of text that kabe draws over the shader.
     #[serde(default)]
     pub text: Vec<Text>,
+    /// The pictures that kabe draws over the shader, under the text.
+    #[serde(default)]
+    pub picture: Vec<Picture>,
+}
+
+/// A table `[[picture]]`: one picture over the shader.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Picture {
+    /// What the picture shows. `"media.art"` is the cover of the playing track.
+    pub picture: String,
+    /// The position of the picture, in percent of the picture width from the left.
+    pub x: f32,
+    /// The position of the top of the picture, in percent of the picture height from the top.
+    pub y: f32,
+    /// The side of the picture in percent of the shorter side of the wallpaper.
+    pub size: f32,
+    /// The point of the picture that is at `x`.
+    #[serde(default)]
+    pub align: Align,
+    /// How round the corners are, in percent: 0 is a square and 100 a circle.
+    #[serde(default)]
+    pub round: f32,
 }
 
 /// A table `[[text]]`: one line of text over the shader.
@@ -209,6 +233,18 @@ impl Manifest {
         };
         self.text.iter().map(line).collect()
     }
+
+    /// The pictures of the `[[picture]]` tables.
+    #[must_use]
+    pub fn pictures(&self) -> Vec<picture::Picture> {
+        let picture = |picture: &Picture| picture::Picture {
+            at: [picture.x, picture.y],
+            size: picture.size,
+            align: picture.align,
+            round: picture.round,
+        };
+        self.picture.iter().map(picture).collect()
+    }
 }
 
 /// Reads the text of a manifest.
@@ -218,15 +254,34 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
     for (name, value) in &manifest.define {
         check("[define]", name, *value)?;
     }
+    let on_picture = |part: f32| (0.0..=100.0).contains(&part);
+    let placed = |table: &str, x: f32, y: f32, size: f32| {
+        if !on_picture(x) || !on_picture(y) {
+            return Err(format!("{table}: `x` and `y` are from 0 to 100 percent"));
+        }
+        if !on_picture(size) || size == 0.0 {
+            return Err(format!(
+                "{table}: `size` is above 0 and at most 100 percent"
+            ));
+        }
+        Ok(())
+    };
+    for picture in &manifest.picture {
+        if picture.picture != "media.art" {
+            return Err(format!(
+                "[[picture]]: `{}` is no picture: only \"media.art\" exists, the cover of the \
+                 playing track",
+                picture.picture
+            ));
+        }
+        placed("[[picture]]", picture.x, picture.y, picture.size)?;
+        if !on_picture(picture.round) {
+            return Err("[[picture]]: `round` is from 0 to 100 percent".to_string());
+        }
+    }
     for line in &manifest.text {
         text::check(&line.text).map_err(|e| format!("[[text]]: {e}"))?;
-        let on_picture = |part: f32| (0.0..=100.0).contains(&part);
-        if !on_picture(line.x) || !on_picture(line.y) {
-            return Err("[[text]]: `x` and `y` are from 0 to 100 percent".to_string());
-        }
-        if !on_picture(line.size) || line.size == 0.0 {
-            return Err("[[text]]: `size` is above 0 and at most 100 percent".to_string());
-        }
+        placed("[[text]]", line.x, line.y, line.size)?;
         if manifest.colour(&line.colour).is_none() {
             return Err(format!(
                 "[[text]]: `{}` is not a colour such as \"#7aa2f7\" and not a colour of [define]",
@@ -375,6 +430,25 @@ colour = \"#ffffff\"
         assert!(with("size = 0").contains("`size`"));
         assert!(with("colour = \"accent\"").contains("`accent` is not a colour"));
         assert!(with("align = \"middle\"").contains("middle"));
+    }
+
+    #[test]
+    fn a_picture_table_is_a_cover_at_its_place() {
+        let table = |keys: &str| parse(&format!("shader = \"a.wgsl\"\n[[picture]]\n{keys}"));
+        let manifest = table("picture = \"media.art\"\nx = 3\ny = 70.5\nsize = 9\nround = 8");
+        let expected = picture::Picture {
+            at: [3.0, 70.5],
+            size: 9.0,
+            align: Align::Left,
+            round: 8.0,
+        };
+        assert_eq!(manifest.unwrap().pictures(), [expected]);
+        let wrong = |keys| table(keys).unwrap_err();
+        assert!(wrong("picture = \"a.png\"\nx = 1\ny = 1\nsize = 1").contains("media.art"));
+        assert!(wrong("picture = \"media.art\"\nx = 1\ny = 1\nsize = 0").contains("`size`"));
+        assert!(wrong("picture = \"media.art\"\nx = 1\ny = 101\nsize = 1").contains("`y`"));
+        let round = "picture = \"media.art\"\nx = 1\ny = 1\nsize = 1\nround = 101";
+        assert!(wrong(round).contains("`round`"));
     }
 
     #[test]

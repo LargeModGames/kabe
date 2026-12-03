@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::manifest;
+use crate::picture::Picture;
 use crate::render::{self, Renderer, STILL_FORMAT};
 use crate::settings::Values;
 use crate::shader::{self, Language, Source, Uniforms, local_date, wrapped_time};
@@ -17,6 +18,7 @@ pub struct Wallpaper {
     text: String,
     defines: Vec<(String, String)>,
     lines: Vec<Line>,
+    pictures: Vec<Picture>,
     notes: Vec<String>,
 }
 
@@ -53,8 +55,8 @@ impl Wallpaper {
         })?;
         let text =
             std::fs::read_to_string(&shader).map_err(|e| format!("cannot read {name}: {e}"))?;
-        let (defines, lines) = manifest
-            .map(|m| (m.values(language), m.lines()))
+        let (defines, lines, pictures) = manifest
+            .map(|m| (m.values(language), m.lines(), m.pictures()))
             .unwrap_or_default();
         let wallpaper = Self {
             origin,
@@ -63,6 +65,7 @@ impl Wallpaper {
             text,
             defines,
             lines,
+            pictures,
             notes,
         };
         shader::validate(wallpaper.source())
@@ -92,6 +95,7 @@ impl Wallpaper {
             defines: &self.defines,
             text: &self.text,
             lines: &self.lines,
+            pictures: &self.pictures,
         }
     }
 

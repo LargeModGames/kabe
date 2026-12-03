@@ -1,6 +1,7 @@
 //! The playing track of the system: what a media player says about itself.
 
-use std::sync::{Mutex, Once};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, Once, PoisonError};
 use std::time::{Duration, Instant};
 
 /// What a media player plays.
@@ -18,6 +19,17 @@ pub struct Media {
     pub position: f32,
     /// How long the track is, in seconds. It is 0 when the player does not say.
     pub length: f32,
+    /// The address of the cover of the track: a `file://` or an `https://` address.
+    pub art: String,
+}
+
+/// The cover of a track as pixels.
+#[derive(Debug, PartialEq)]
+pub struct Cover {
+    /// The width and the height in pixels.
+    pub size: [u32; 2],
+    /// Four bytes for each pixel (red, green, blue, alpha), row by row from the top.
+    pub pixels: Vec<u8>,
 }
 
 /// The names of the parts of a line of text that the playing track fills, as in
@@ -106,6 +118,33 @@ pub fn now() -> Media {
     ahead(media, at.elapsed())
 }
 
+/// A wallpaper shows the cover, so the reader loads it.
+static WANT_COVER: AtomicBool = AtomicBool::new(false);
+
+/// The cover that the reader loaded last. The outer `None` says that it has loaded none yet.
+static COVER: Mutex<Option<Option<Arc<Cover>>>> = Mutex::new(None);
+
+/// The cover of the track that plays, when its player gives one and kabe could load it. The
+/// first call makes the reader load covers, so a wallpaper that shows none loads none.
+#[must_use]
+pub fn cover() -> Option<Arc<Cover>> {
+    static FIRST: Once = Once::new();
+    WANT_COVER.store(true, Ordering::Relaxed);
+    let _ = now();
+    FIRST.call_once(|| {
+        // A still has one frame only, so give the first cover a moment to load.
+        #[cfg(target_os = "linux")]
+        {
+            let limit = Instant::now() + Duration::from_millis(1500);
+            while COVER.lock().is_ok_and(|cover| cover.is_none()) && Instant::now() < limit {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    });
+    let cover = COVER.lock().unwrap_or_else(PoisonError::into_inner);
+    cover.clone().flatten()
+}
+
 /// `media` after `elapsed`: a track that plays moves on between two looks at the player.
 fn ahead(media: &Media, elapsed: Duration) -> Media {
     let mut media = media.clone();
@@ -126,16 +165,35 @@ mod mpris {
 
     use zbus::{Connection, OwnedVariant, Variant};
 
-    use super::{Media, SEEN};
+    use std::io::Read;
+    use std::sync::atomic::Ordering;
+    use std::sync::{Arc, PoisonError};
+
+    use super::{COVER, Cover, Media, SEEN, WANT_COVER};
 
     const PLAYER: &str = "org.mpris.MediaPlayer2.";
 
+    /// A cover is at most this wide and this high. A larger one is made smaller.
+    const COVER_SIDE: u32 = 512;
+
+    /// A cover file is at most this large.
+    const COVER_BYTES: u64 = 16 << 20;
+
     /// Looks at the players once a second, for as long as the program runs.
     pub fn watch() {
+        // The address of the cover that is loaded, or that could not be loaded.
+        let mut loaded = None;
         loop {
             if let Ok(connection) = zbus::block_on(Connection::session()) {
                 while let Ok(media) = zbus::block_on(read(&connection)) {
+                    let art = media.art.clone();
                     see(media);
+                    if WANT_COVER.load(Ordering::Relaxed) && loaded.as_ref() != Some(&art) {
+                        // The old cover stays on the screen while the new one loads.
+                        let cover = load(&art).map(Arc::new);
+                        *COVER.lock().unwrap_or_else(PoisonError::into_inner) = Some(cover);
+                        loaded = Some(art);
+                    }
                     std::thread::sleep(Duration::from_secs(1));
                 }
             }
@@ -143,6 +201,54 @@ mod mpris {
             see(Media::default());
             std::thread::sleep(Duration::from_secs(5));
         }
+    }
+
+    /// The cover at `art`, an address of a file or of the web.
+    fn load(art: &str) -> Option<Cover> {
+        let bytes = match art.split_once("://")? {
+            ("file", path) => {
+                let mut bytes = Vec::new();
+                let file = std::fs::File::open(unescaped(path)).ok()?;
+                file.take(COVER_BYTES).read_to_end(&mut bytes).ok()?;
+                bytes
+            }
+            ("http" | "https", _) => {
+                let config = ureq::Agent::config_builder()
+                    .timeout_global(Some(Duration::from_secs(8)))
+                    .build();
+                let mut answer = ureq::Agent::new_with_config(config).get(art).call().ok()?;
+                let body = answer.body_mut().with_config().limit(COVER_BYTES);
+                body.read_to_vec().ok()?
+            }
+            _ => return None,
+        };
+        let picture = image::load_from_memory(&bytes).ok()?;
+        let picture = picture.thumbnail(COVER_SIDE, COVER_SIDE).into_rgba8();
+        Some(Cover {
+            size: [picture.width(), picture.height()],
+            pixels: picture.into_raw(),
+        })
+    }
+
+    /// The path of a `file://` address: each `%41` is the byte that it names.
+    pub fn unescaped(path: &str) -> std::path::PathBuf {
+        use std::os::unix::ffi::OsStringExt;
+        let mut bytes = Vec::new();
+        let mut rest = path.as_bytes();
+        while let [first, after @ ..] = rest {
+            let hex = after.get(..2).and_then(|hex| std::str::from_utf8(hex).ok());
+            match hex.and_then(|hex| u8::from_str_radix(hex, 16).ok()) {
+                Some(byte) if *first == b'%' => {
+                    bytes.push(byte);
+                    rest = &after[2..];
+                }
+                _ => {
+                    bytes.push(*first);
+                    rest = after;
+                }
+            }
+        }
+        std::ffi::OsString::from_vec(bytes).into()
     }
 
     fn see(media: Media) {
@@ -211,6 +317,7 @@ mod mpris {
             playing: property("PlaybackStatus").map(text).as_deref() == Some("Playing"),
             position: seconds(property("Position")),
             length: seconds(tag("mpris:length")),
+            art: tag("mpris:artUrl").map(text).unwrap_or_default(),
         }
     }
 
@@ -253,6 +360,7 @@ mod mpris {
                 ("xesam:artist", vec!["Aphex Twin", "Guest"].into()),
                 ("xesam:album", "Windowlicker EP".into()),
                 ("mpris:length", 366_000_000_i64.into()),
+                ("mpris:artUrl", "file:///tmp/a%20b.png".into()),
             ]);
             let owned = |value: Variant<'_>| OwnedVariant::try_from(value).unwrap();
             let properties = HashMap::from([
@@ -267,9 +375,18 @@ mod mpris {
                 playing: true,
                 position: 61.5,
                 length: 366.0,
+                art: "file:///tmp/a%20b.png".to_string(),
             };
             assert_eq!(media(&properties), expected);
             assert_eq!(media(&HashMap::new()), Media::default());
+        }
+
+        #[test]
+        fn the_path_of_a_file_address_has_its_real_letters() {
+            let path = |text| unescaped(text).to_string_lossy().into_owned();
+            assert_eq!(path("/tmp/a%20b%C3%A9.png"), "/tmp/a b\u{e9}.png");
+            assert_eq!(path("/tmp/100%.png"), "/tmp/100%.png");
+            assert_eq!(path("/tmp/%zz%4"), "/tmp/%zz%4");
         }
     }
 }
@@ -286,6 +403,7 @@ mod tests {
             playing: true,
             position: 61.5,
             length: 366.0,
+            art: String::new(),
         }
     }
 
