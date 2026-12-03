@@ -192,6 +192,7 @@ mod mpris {
 
     use std::io::Read;
     use std::sync::atomic::Ordering;
+    use std::sync::mpsc::{self, Receiver, Sender};
     use std::sync::{Arc, PoisonError};
 
     use super::{COVER, COVER_BYTES, Cover, Media, WANT_COVER, decoded, see};
@@ -202,6 +203,9 @@ mod mpris {
     pub fn watch() {
         // The address of the cover that is loaded, or that could not be loaded.
         let mut loaded = None;
+        // The loader of the covers, started with the first cover. A download can take
+        // seconds, and the track must not wait for it.
+        let mut loader: Option<Sender<String>> = None;
         loop {
             if let Ok(connection) = zbus::block_on(Connection::session()) {
                 while let Ok(media) = zbus::block_on(read(&connection)) {
@@ -209,8 +213,18 @@ mod mpris {
                     see(media);
                     if WANT_COVER.load(Ordering::Relaxed) && loaded.as_ref() != Some(&art) {
                         // The old cover stays on the screen while the new one loads.
-                        let cover = load(&art).map(Arc::new);
-                        *COVER.lock().unwrap_or_else(PoisonError::into_inner) = Some(cover);
+                        let loader = loader.get_or_insert_with(|| {
+                            let (send, receive) = mpsc::channel();
+                            std::thread::spawn(move || {
+                                covers(&receive, load, |cover| {
+                                    let cover = cover.map(Arc::new);
+                                    *COVER.lock().unwrap_or_else(PoisonError::into_inner) =
+                                        Some(cover);
+                                });
+                            });
+                            send
+                        });
+                        let _ = loader.send(art.clone());
                         loaded = Some(art);
                     }
                     std::thread::sleep(Duration::from_secs(1));
@@ -219,6 +233,34 @@ mod mpris {
             // No session bus, or it went away.
             see(Media::default());
             std::thread::sleep(Duration::from_secs(5));
+        }
+    }
+
+    /// Loads the cover of each address that comes, and stores it. A cover whose track has
+    /// ended while it loaded is not stored: the newest address is loaded in its place.
+    pub fn covers(
+        addresses: &Receiver<String>,
+        load: impl Fn(&str) -> Option<Cover>,
+        mut store: impl FnMut(Option<Cover>),
+    ) {
+        let newest = |mut art| {
+            while let Ok(newer) = addresses.try_recv() {
+                art = newer;
+            }
+            art
+        };
+        while let Ok(mut art) = addresses.recv() {
+            loop {
+                art = newest(art);
+                let cover = load(&art);
+                match addresses.try_recv() {
+                    Ok(newer) => art = newer,
+                    Err(_) => {
+                        store(cover);
+                        break;
+                    }
+                }
+            }
         }
     }
 
@@ -386,6 +428,32 @@ mod mpris {
             };
             assert_eq!(media(&properties), expected);
             assert_eq!(media(&HashMap::new()), Media::default());
+        }
+
+        #[test]
+        fn only_the_cover_of_the_newest_track_is_stored() {
+            let (send, receive) = mpsc::channel();
+            send.send("a".to_string()).unwrap();
+            send.send("b".to_string()).unwrap();
+            // "c" comes while "b" loads. The last sender goes when "c" loads, which ends it.
+            let sender = std::cell::RefCell::new(Some(send));
+            let loaded = std::cell::RefCell::new(Vec::new());
+            let mut stored = Vec::new();
+            let load = |art: &str| {
+                loaded.borrow_mut().push(art.to_string());
+                match art {
+                    "b" => sender.borrow().as_ref()?.send("c".to_string()).ok()?,
+                    _ => drop(sender.borrow_mut().take()),
+                }
+                let pixels = art.as_bytes().to_vec();
+                Some(Cover {
+                    size: [1, 1],
+                    pixels,
+                })
+            };
+            covers(&receive, load, |cover| stored.push(cover.unwrap().pixels));
+            assert_eq!(*loaded.borrow(), ["b", "c"]);
+            assert_eq!(stored, [b"c".to_vec()]);
         }
 
         #[test]
