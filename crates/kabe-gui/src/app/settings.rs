@@ -147,8 +147,11 @@ impl App {
             .as_ref()
             .map(|state| (state.paused, state.scale));
         let limit = fps.map_or(DEFAULT_FPS.to_string(), |fps| fps.to_string());
+        let monitors = self.link.state.as_ref().map(|state| &state.monitors);
+        let held = monitors.is_some_and(|all| !all.is_empty() && all.iter().all(|m| m.paused));
         let title = match run {
             Some((true, _)) => "Paused".to_string(),
+            Some((false, _)) if held => "Paused by a rule below".to_string(),
             Some((false, _)) => format!("Running, at {limit} frames per second"),
             None => "No run is active".to_string(),
         };

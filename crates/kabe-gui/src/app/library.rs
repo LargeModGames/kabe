@@ -3,6 +3,8 @@
 
 use eframe::egui::{self, Align, Color32, Layout, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
 use kabe::manifest::Value;
+use kabe::pause::OnBattery;
+use kabe::settings::Settings;
 use kabe::wallpaper::Wallpaper;
 
 use super::{App, Field, Shown, pixels, rect_at, region};
@@ -54,6 +56,18 @@ fn label_of(name: &str) -> String {
         .next()
         .map(|letter| letter.to_uppercase().to_string());
     first.unwrap_or_default() + letters.as_str()
+}
+
+/// Why a monitor of a run with these settings draws nothing: the pause rules that are on.
+fn hold(settings: &Settings) -> &'static str {
+    let battery = settings.on_battery.unwrap_or(OnBattery::Pause) == OnBattery::Pause;
+    match (battery, settings.pause_covered.unwrap_or(true)) {
+        (true, true) => "On battery power, or under a window.",
+        (true, false) => "The machine is on battery power.",
+        (false, true) => "A window covers the wallpaper.",
+        // The rules of the run are those of its command line.
+        (false, false) => "A pause rule of the run holds it.",
+    }
 }
 
 impl App {
@@ -464,10 +478,21 @@ impl App {
                 let chosen = |m: &&kabe::command::Monitor| Some(&m.name) == self.target.as_ref();
                 let monitors = &state.monitors;
                 let monitor = monitors.iter().find(chosen).or(monitors.first());
-                let title = if state.paused { "Paused" } else { "Running" };
+                // The run draws, and a pause rule holds this monitor.
+                let held = !state.paused && monitor.is_some_and(|monitor| monitor.paused);
+                let title = match (state.paused, held) {
+                    (true, _) => "Paused",
+                    (false, true) => "Paused by a rule",
+                    (false, false) => "Running",
+                };
                 widgets::text(ui, title, strong(TEXT), look.fg);
                 let limit = monitor.map(|monitor| format!("{} frames per second", monitor.fps));
-                widgets::text(ui, &limit.unwrap_or_default(), plain(12.5), look.dim);
+                let line = if held {
+                    hold(self.draft.settings()).to_string()
+                } else {
+                    limit.unwrap_or_default()
+                };
+                widgets::text(ui, &line, plain(12.5), look.dim);
             }
             None => {
                 widgets::text(ui, "No run is active", strong(TEXT), look.fg);
@@ -495,6 +520,24 @@ mod tests {
         for text in ["", "#7aa2f", "#7aa2f7f", "#7aa2fg", "+7aa2f7", "#-7aa2f"] {
             assert_eq!(parse_colour(text), None, "{text}");
         }
+    }
+
+    #[test]
+    fn a_held_monitor_names_the_pause_rules_that_are_on() {
+        let hold = |text: &str| hold(&kabe::settings::parse(text).unwrap());
+        assert_eq!(hold(""), "On battery power, or under a window.");
+        assert_eq!(
+            hold("covered = \"draw\""),
+            "The machine is on battery power."
+        );
+        for battery in ["\"draw\"", "30"] {
+            let text = format!("battery = {battery}");
+            assert_eq!(hold(&text), "A window covers the wallpaper.");
+        }
+        assert_eq!(
+            hold("covered = \"draw\"\nbattery = \"draw\""),
+            "A pause rule of the run holds it."
+        );
     }
 
     #[test]
