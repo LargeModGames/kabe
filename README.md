@@ -254,8 +254,8 @@ before, and `./survey-massif` is always a path.
 
 ### The wallpapers of the repository
 
-The folder [wallpapers](wallpapers) has nine wallpapers. Eight are kabe's own, in four
-series of two:
+The folder [wallpapers](wallpapers) has ten wallpapers. Nine are kabe's own: four series
+of two, and one instrument with a clock:
 
 | Folder | Wallpaper |
 | --- | --- |
@@ -267,6 +267,7 @@ series of two:
 | `fields-tide` | Colour Fields: Tide. Long level veils of light in the lower part. |
 | `event-barrel` | Event Display: Barrel. A particle detector in cross-section with one event. |
 | `event-chamber` | Event Display: Bubble Chamber. Curved tracks and spirals on faint beam lines. |
+| `hud-core` | Head-Up Display: Core. Rings around a clock: the seconds, the minute, the hour and the playing track. |
 
 ```
 kabe run survey-upland
@@ -275,7 +276,7 @@ kabe run survey-upland
 Each of these takes all its colours from three values of its `wallpaper.toml`:
 `background` (the ground of the picture), `foreground` and `accent` (its lines and its
 light). Change them to the colours of your theme: the table `[values]` of the settings
-file sets them for all eight at once. Each one moves slowly and repeats within the hour,
+file sets them for all nine at once. Each one moves slowly and repeats within the hour,
 so it shows no jump when the clock of the shader starts again.
 
 The value `speed` in the `[define]` table says how fast a wallpaper moves. At 1, the
@@ -286,7 +287,10 @@ are no longer calm. Each motion is rounded to a whole number of turns in the hou
 the picture repeats within the hour at each speed. A value below 1 counts as 1. A change
 needs a new `kabe run`, `kabe set` or `kabe reload`.
 
-The ninth is [wallpapers/star-nest](wallpapers/star-nest): "Star Nest" by Pablo Roman
+`hud-core` shows the time, the date and the playing track with text lines (see "Text over
+the picture"), and its rings follow the clock of the system.
+
+The tenth is [wallpapers/star-nest](wallpapers/star-nest): "Star Nest" by Pablo Roman
 Andrioli.
 
 ### A still picture

@@ -63,3 +63,5 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
 - A line of `[[text]]` shows the track that a media player plays, with parts such as
   `{media.title}`, and `kabe.media` gives a shader its position and length. On Linux kabe
   reads the players of the system (MPRIS), so spotatui and each other player work.
+- The wallpaper "Head-Up Display: Core", in `wallpapers/hud-core`: rings around a clock,
+  with the date and the playing track.

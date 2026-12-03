@@ -1,0 +1,65 @@
+name = "Head-Up Display: Core"
+author = "LargeModGames"
+license = "GPL-3.0-or-later"
+shader = "hud-core.wgsl"
+
+[define]
+# The colours of the theme.
+background = "#070b10"
+foreground = "#8fb8c8"
+accent = "#3fd0ff"
+# How fast the rings turn. 1 is the slowest: the slow ring turns once in the hour.
+speed = 6.0
+
+[[text]]
+text = "%H:%M"
+x = 50
+y = 42.6
+size = 11
+align = "centre"
+colour = "foreground"
+
+[[text]]
+text = "%A %-d %B %Y"
+x = 50
+y = 54.6
+size = 2
+align = "centre"
+colour = "accent"
+
+[[text]]
+text = "WEEK %V   DAY %j"
+x = 3.2
+y = 5.2
+size = 1.5
+colour = "foreground"
+
+[[text]]
+text = "UTC %:z"
+x = 96.8
+y = 5.2
+size = 1.5
+align = "right"
+colour = "foreground"
+
+# The playing track. These lines are empty while no player has a track.
+[[text]]
+text = "{media.title}"
+x = 3.2
+y = 84.6
+size = 2.4
+colour = "foreground"
+
+[[text]]
+text = "{media.artist}"
+x = 3.2
+y = 88
+size = 1.6
+colour = "accent"
+
+[[text]]
+text = "{media.position} / {media.length}"
+x = 3.2
+y = 92.4
+size = 1.4
+colour = "foreground"
