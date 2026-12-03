@@ -44,3 +44,6 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
 - A wallpaper of the library has a name, as in `kabe run survey-massif`. `kabe run`,
   `kabe set`, `kabe shot` and the `shader` key of `kabe.toml` look the name up in the
   wallpaper folder of the user, and then in the wallpapers that come with kabe.
+- The tables `[values]` and `[wallpaper.NAME]` of `kabe.toml` give values to wallpapers,
+  in place of the values of their `wallpaper.toml`: one palette for each wallpaper that
+  reads it, and own values for one wallpaper.

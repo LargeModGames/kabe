@@ -106,6 +106,26 @@ NAME is the name that the system gives the monitor, such as `DISPLAY1` on Window
 no table draws the main wallpaper. A wallpaper or `--fps` on the command line holds for
 each monitor.
 
+The table `[values]` gives values to the wallpapers, in place of the `[define]` values of
+their `wallpaper.toml` (see "Wallpaper folders"). A wallpaper takes each value whose name
+it has, so one table sets the colours of each wallpaper that reads these names. A table
+`[wallpaper.NAME]` is for the wallpaper in the folder NAME only, and it wins:
+
+```toml
+[values]
+background = "#282828"
+foreground = "#ebdbb2"
+accent = "#fabd2f"
+
+[wallpaper.survey-massif]
+speed = 3.0
+```
+
+A value keeps its kind: a colour stays a colour, and only a whole number can stand for a
+number with a fraction. A value of `[wallpaper.NAME]` that the wallpaper does not have is
+skipped, and `kabe run` prints a line about it. `kabe shot` does not read the settings
+file, so its picture has the values of the wallpaper.
+
 ### Commands for a run
 
 A second `kabe` changes the run that is active:
@@ -189,8 +209,9 @@ kabe run survey-upland
 
 Each of these takes all its colours from three values of its `wallpaper.toml`:
 `background` (the ground of the picture), `foreground` and `accent` (its lines and its
-light). Change them to the colours of your theme. Each one moves slowly and repeats within the
-hour, so it shows no jump when the clock of the shader starts again.
+light). Change them to the colours of your theme: the table `[values]` of the settings
+file sets them for all eight at once. Each one moves slowly and repeats within the hour,
+so it shows no jump when the clock of the shader starts again.
 
 The value `speed` in the `[define]` table says how fast a wallpaper moves. At 1, the
 slowest, its slowest motion (the light, the sun patch, the turn of the detector) takes
