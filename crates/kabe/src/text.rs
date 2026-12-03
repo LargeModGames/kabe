@@ -92,6 +92,8 @@ pub struct Layer {
     buffers: Vec<(String, Buffer)>,
     /// The size of the picture and the area in it that the buffers are made for.
     made_for: ([u32; 2], [f32; 4]),
+    /// Where each line is in the picture, in pixels: left, top, right, bottom.
+    boxes: Vec<[f32; 4]>,
 }
 
 impl fmt::Debug for Layer {
@@ -121,7 +123,15 @@ impl Layer {
             renderer,
             buffers: Vec::new(),
             made_for: ([0, 0], [0.0; 4]),
+            boxes: Vec::new(),
         }
+    }
+
+    /// Where each line of the last [`Layer::prepare`] is in the picture, in pixels: left,
+    /// top, right, bottom. A line with no text has no width.
+    #[must_use]
+    pub fn boxes(&self) -> &[[f32; 4]] {
+        &self.boxes
     }
 
     /// The system has a font to draw with.
@@ -180,18 +190,31 @@ impl Layer {
         self.made_for = (size, area);
         let [width, height] = size;
         self.viewport.update(queue, Resolution { width, height });
-        let areas = lines.iter().zip(&self.buffers).map(|(line, (_, buffer))| {
+        let placed = |line: &Line, buffer: &Buffer| {
             let width = buffer.layout_runs().next().map_or(0.0, |run| run.line_w);
             let before = match line.align {
                 Align::Left => 0.0,
                 Align::Centre => width / 2.0,
                 Align::Right => width,
             };
-            let [red, green, blue] = line.colour;
             let [left, top] = point(area, line.at);
+            [
+                left - before,
+                top,
+                left - before + width,
+                top + part(area, line.size),
+            ]
+        };
+        let pairs = lines.iter().zip(&self.buffers);
+        self.boxes = pairs
+            .map(|(line, (_, buffer))| placed(line, buffer))
+            .collect();
+        let pairs = lines.iter().zip(&self.buffers).zip(&self.boxes);
+        let areas = pairs.map(|((line, (_, buffer)), &[left, top, ..])| {
+            let [red, green, blue] = line.colour;
             TextArea {
                 buffer,
-                left: left - before,
+                left,
                 top,
                 scale: 1.0,
                 bounds: TextBounds::default(),

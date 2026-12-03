@@ -23,7 +23,7 @@ pub struct Picture {
 impl Picture {
     /// The square in `area` of a picture (pixels: left, top, right, bottom): its left, its
     /// top and its side.
-    fn square(&self, area: [f32; 4]) -> [f32; 3] {
+    pub(crate) fn square(&self, area: [f32; 4]) -> [f32; 3] {
         let side = part(area, self.size);
         let before = match self.align {
             Align::Left => 0.0,
@@ -185,6 +185,11 @@ impl Layer {
             squares: Vec::new(),
             made_for: None,
         }
+    }
+
+    /// Forgets the pictures, so that the next [`Layer::prepare`] makes each one again.
+    pub fn reset(&mut self) {
+        self.made_for = None;
     }
 
     /// Makes `pictures` ready for a picture of `size` pixels that shows `cover`, placed in

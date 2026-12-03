@@ -91,12 +91,15 @@ impl Show {
         let (rules, scale) = (plan.rules, plan.scale);
         let new = Self::load(plan, Rc::clone(&self.replan))?;
         for (name, target, stale) in outputs {
-            let source = new.wallpaper(name).source();
-            if source == self.wallpaper(name).source() {
+            let (source, old) = (new.wallpaper(name).source(), self.wallpaper(name).source());
+            if source == old {
                 continue;
             }
-            if let Some(target) = target {
-                target.set_shader(source).map_err(|e| e.to_string())?;
+            match target {
+                // Moved text needs no new shader.
+                Some(target) if source.same_shader(&old) => target.set_layers(source),
+                Some(target) => target.set_shader(source).map_err(|e| e.to_string())?,
+                None => {}
             }
             *stale = true;
         }

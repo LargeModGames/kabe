@@ -12,11 +12,18 @@ use kabe::shader::{Language, Source, Uniforms, local_date, wrapped_time};
 use kabe::wallpaper::Wallpaper;
 
 /// A number that differs when the shader text or a value of a wallpaper differs.
-pub fn key(source: Source<'_>) -> u64 {
+fn shader_key(source: Source<'_>) -> u64 {
     let mut hasher = DefaultHasher::new();
     (source.language == Language::Glsl).hash(&mut hasher);
     source.defines.hash(&mut hasher);
     source.text.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// A number that differs when the shader, a text line or a picture of a wallpaper differs.
+pub fn key(source: Source<'_>) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    shader_key(source).hash(&mut hasher);
     format!("{:?}{:?}", source.lines, source.pictures).hash(&mut hasher);
     hasher.finish()
 }
@@ -27,6 +34,8 @@ pub struct Stage {
     renderer: Option<Renderer>,
     /// The [`key`] of the wallpaper that `renderer` draws.
     shown: Option<u64>,
+    /// The [`shader_key`] of the shader that `renderer` has.
+    compiled: Option<u64>,
     texture: Option<wgpu::Texture>,
     id: Option<TextureId>,
     start: Instant,
@@ -44,6 +53,7 @@ impl Stage {
             render,
             renderer: None,
             shown: None,
+            compiled: None,
             texture: None,
             id: None,
             start: now,
@@ -60,13 +70,22 @@ impl Stage {
             return;
         }
         self.shown = Some(key(source));
+        let shader = shader_key(source);
         let (device, queue) = (self.render.device.clone(), self.render.queue.clone());
         let made = match &mut self.renderer {
+            // Moved text needs no new shader.
+            Some(renderer) if self.compiled == Some(shader) => {
+                renderer.set_layers(source.lines, source.pictures);
+                Ok(())
+            }
             Some(renderer) => renderer.set_shader(source),
             None => Renderer::new(device, queue, STILL_FORMAT, source).map(|renderer| {
                 self.renderer = Some(renderer);
             }),
         };
+        if made.is_ok() {
+            self.compiled = Some(shader);
+        }
         self.error = made.err().map(|error| error.to_string());
     }
 
@@ -252,5 +271,20 @@ mod tests {
         assert_ne!(base, key(source(&other, "a")));
         assert_ne!(base, key(source(&values, "b")));
         assert_ne!(base, key(Source::glsl("a")));
+        // A text line changes the key of the wallpaper, and not that of its shader.
+        let line = kabe::text::Line {
+            text: "%H:%M".to_string(),
+            at: [50.0, 50.0],
+            size: 10.0,
+            align: kabe::text::Align::Centre,
+            font: None,
+            colour: [255, 255, 255],
+        };
+        let with_line = Source {
+            lines: std::slice::from_ref(&line),
+            ..source(&values, "a")
+        };
+        assert_ne!(base, key(with_line));
+        assert_eq!(shader_key(source(&values, "a")), shader_key(with_line));
     }
 }

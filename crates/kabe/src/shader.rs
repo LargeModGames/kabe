@@ -95,6 +95,12 @@ impl<'a> Source<'a> {
             pictures: &[],
         }
     }
+
+    /// Says if `other` compiles to the same shader. Its text lines and pictures can differ.
+    #[must_use]
+    pub fn same_shader(&self, other: &Self) -> bool {
+        (self.language, self.defines, self.text) == (other.language, other.defines, other.text)
+    }
 }
 
 /// Byte size of the packed `struct Kabe` uniform buffer.
@@ -385,6 +391,32 @@ fn format_error_chain(err: &dyn std::error::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_same_shader_can_have_other_text_lines() {
+        let line = Line {
+            text: "%H:%M".to_string(),
+            at: [50.0, 50.0],
+            size: 10.0,
+            align: crate::text::Align::Centre,
+            font: None,
+            colour: [255, 255, 255],
+        };
+        let values = [("speed".to_string(), "6.0".to_string())];
+        let plain = Source::wgsl("a");
+        let with_line = Source {
+            lines: std::slice::from_ref(&line),
+            ..plain
+        };
+        let with_value = Source {
+            defines: &values,
+            ..plain
+        };
+        assert!(plain.same_shader(&with_line) && plain != with_line);
+        assert!(!plain.same_shader(&with_value));
+        assert!(!plain.same_shader(&Source::wgsl("b")));
+        assert!(!plain.same_shader(&Source::glsl("a")));
+    }
 
     #[test]
     fn uniforms_pack_into_the_wgsl_layout() {

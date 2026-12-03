@@ -108,6 +108,8 @@ pub struct Renderer {
     /// Draws `pictures`. A wallpaper with no picture has none.
     picture_layer: Option<picture::Layer>,
     area: Area,
+    /// The area of the last frame in its pixels.
+    drawn: [f32; 4],
 }
 
 /// The part of the picture that no bar of the system covers, such as the taskbar: left, top,
@@ -223,6 +225,7 @@ impl Renderer {
             pictures: Vec::new(),
             picture_layer: None,
             area: Area::WHOLE,
+            drawn: [0.0; 4],
         };
         renderer.set_lines(source.lines);
         renderer.set_pictures(source.pictures);
@@ -240,8 +243,38 @@ impl Renderer {
 
     fn set_pictures(&mut self, pictures: &[Picture]) {
         self.pictures = pictures.to_vec();
-        let layer = || picture::Layer::new(&self.device, self.format);
-        self.picture_layer = (!pictures.is_empty()).then(layer);
+        match &mut self.picture_layer {
+            _ if pictures.is_empty() => self.picture_layer = None,
+            Some(layer) => layer.reset(),
+            None => self.picture_layer = Some(picture::Layer::new(&self.device, self.format)),
+        }
+    }
+
+    /// Replaces the text lines and the pictures of the wallpaper. The shader stays as it
+    /// is, so nothing compiles.
+    pub fn set_layers(&mut self, lines: &[Line], pictures: &[Picture]) {
+        if self.lines != lines {
+            self.set_lines(lines);
+        }
+        if self.pictures != pictures {
+            self.set_pictures(pictures);
+        }
+    }
+
+    /// Where each text line was in the last frame, in its pixels: left, top, right, bottom.
+    #[must_use]
+    pub fn line_boxes(&self) -> &[[f32; 4]] {
+        self.layer.as_ref().map_or(&[], Layer::boxes)
+    }
+
+    /// Where each picture was in the last frame, in its pixels: left, top, right, bottom.
+    #[must_use]
+    pub fn picture_boxes(&self) -> Vec<[f32; 4]> {
+        let square = |picture: &Picture| {
+            let [left, top, side] = picture.square(self.drawn);
+            [left, top, left + side, top + side]
+        };
+        self.pictures.iter().map(square).collect()
     }
 
     /// Replaces the active wallpaper shader after validating the new source.
@@ -303,6 +336,7 @@ impl Renderer {
         };
         let size = [target.width(), target.height()];
         let area = self.area.pixels(size);
+        self.drawn = area;
         let bytes = shader::pack_uniforms(uniforms, media, area);
         self.queue.write_buffer(&self.uniform_buffer, 0, &bytes);
         if let Some(layer) = &mut self.picture_layer {
@@ -1015,10 +1049,34 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         assert!(rows[..16].iter().all(|lit| !lit), "{rows:?}");
         assert!(rows[16..].iter().any(|&lit| lit), "{rows:?}");
 
+        let [_, top, right, bottom] = renderer.line_boxes()[0];
+        assert_eq!([top, right, bottom], [16.0, 64.0, 32.0]);
+
+        // The line moves to the top with no new shader.
+        let moved = Line {
+            at: [100.0, 0.0],
+            ..line.clone()
+        };
+        renderer.set_layers(std::slice::from_ref(&moved), &[]);
+        let rows = lit(renderer.still([64, 32], &uniforms).unwrap());
+        assert!(rows[..16].iter().any(|&lit| lit), "{rows:?}");
+        assert!(rows[16..].iter().all(|lit| !lit), "{rows:?}");
+        assert_eq!(renderer.line_boxes()[0][1], 0.0);
+        // A picture has its square in the picture of the last frame.
+        let picture = Picture {
+            at: [50.0, 50.0],
+            size: 50.0,
+            align: crate::text::Align::Centre,
+            round: 0.0,
+        };
+        renderer.set_layers(std::slice::from_ref(&moved), &[picture]);
+        assert_eq!(renderer.picture_boxes(), [[24.0, 16.0, 40.0, 32.0]]);
+
         // The same renderer draws a wallpaper with no text after it.
         renderer.set_shader(Source::wgsl(black)).unwrap();
         let rows = lit(renderer.still([64, 32], &uniforms).unwrap());
         assert!(rows.iter().all(|lit| !lit), "{rows:?}");
+        assert!(renderer.line_boxes().is_empty() && renderer.picture_boxes().is_empty());
     }
 
     #[test]

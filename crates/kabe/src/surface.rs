@@ -59,6 +59,11 @@ impl Target {
         self.renderer.set_shader(source)
     }
 
+    /// Replaces the text lines and the pictures of the wallpaper, with no new shader.
+    pub fn set_layers(&mut self, source: Source<'_>) {
+        self.renderer.set_layers(source.lines, source.pictures);
+    }
+
     /// Sets the part of the picture that no bar of the system covers. The answer says if it
     /// changed.
     pub fn set_area(&mut self, area: Area) -> bool {
