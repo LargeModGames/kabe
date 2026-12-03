@@ -50,3 +50,8 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
 - `kabe reload` makes the run read its settings file again, or with `--config` another
   file, and take what differs. `kabe state` says what the run draws in a fixed form for a
   script.
+- `kabe-gui`, a window that shows the wallpapers of the library with the chosen one
+  live. A click shows a wallpaper on the desktop at once, the values of a wallpaper and
+  the settings of the run change while you watch, OK writes `kabe.toml` and Cancel puts
+  back what was there. The window starts and stops the run, sets the start at login, and
+  adds own wallpapers to the library.

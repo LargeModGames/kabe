@@ -7,7 +7,8 @@ and on the background layer of Wayland compositors that have `wlr-layer-shell`.
 
 > **Status:** early development. `kabe run` draws a WGSL shader, or a GLSL shader in the
 > Shadertoy form, as the wallpaper of each monitor on Windows and on Wayland compositors
-> with `wlr-layer-shell`.
+> with `wlr-layer-shell`. `kabe-gui` is a window to choose a wallpaper and to change its
+> values.
 
 ## Plan for the first version
 
@@ -24,7 +25,9 @@ and on the background layer of Wayland compositors that have `wlr-layer-shell`.
 cargo build --release
 ```
 
-On Linux, the build needs the Wayland client library (the package `wayland` on Arch).
+This builds two programs: `kabe`, the renderer, and `kabe-gui`, the window (see "The
+window"). On Linux, the build needs the Wayland client library (the package `wayland` on
+Arch).
 
 ## Run
 
@@ -290,6 +293,43 @@ alpha value of `fragColor` is not used. The differences from Shadertoy:
   and a shader never sees a click.
 - The shader must not have a `#version` line.
 
+## The window
+
+`kabe-gui` is a window for what the commands above do: it shows the wallpapers of the
+library, changes what a run draws, and writes the settings file. It is a separate
+program, and it ends fully when its window closes, so the renderer is as light as
+without it.
+
+- **Library.** The top of the window draws the wallpaper of the chosen display, live.
+  Under it are the wallpapers of the library as still pictures, with a search and the
+  parts "Shipped" and "Mine". Choose a display at the top right ("All monitors" or one of
+  them), then click a wallpaper: the desktop shows it at once. The column at the right
+  has a field for each value of the wallpaper. A change goes to the desktop while you
+  make it, and into the table `[wallpaper.NAME]` of the settings file.
+- **Settings.** The frame limit, the render scale, the pause rules, the palette (the
+  table `[values]`), the frame limit of each monitor, the start at login, and the folders
+  of kabe. The window takes its own colours from the palette. A new render scale needs a
+  new run.
+- **OK and Cancel.** Until OK, the window changes only the run. OK writes `kabe.toml`,
+  and it keeps the comments and the order of a file that you wrote by hand. Cancel puts
+  back what `kabe.toml` says. The close button of the window counts as OK.
+- **Start and Stop.** The window starts a run with no console window. The output of that
+  run goes to the file `kabe.log`: in `%LOCALAPPDATA%\kabe` on Windows, and in
+  `$XDG_STATE_HOME/kabe` or `~/.local/state/kabe` on Linux. The run goes on when the
+  window closes. When the settings file has no wallpaper yet, Start keeps the wallpaper
+  that you clicked, because a run needs one.
+- **Add wallpaper.** Takes a shader file, or the `wallpaper.toml` of a wallpaper folder,
+  and copies it into your own wallpaper folder.
+
+The window needs the program `kabe` in its own folder to start a run.
+
+The switch "Start kabe at login" takes effect at OK. On Windows it writes a value `kabe`
+under the `Run` key of your user, which starts `kabe-gui --start`: that starts a run with
+no window and ends at once. On Linux it writes the file `~/.config/autostart/kabe.desktop`
+(or the one in `$XDG_CONFIG_HOME`), which starts `kabe run`. A session that starts no
+autostart files needs the line that the Settings screen shows, such as `exec-once = ...`
+in the settings of Hyprland.
+
 ## License
 
 kabe is licensed under the GNU General Public License, version 3 or later
@@ -300,3 +340,7 @@ A wallpaper in `wallpapers/` can have its own license. "Star Nest" by Pablo Roma
 Andrioli is under the MIT license
 ([wallpapers/star-nest/LICENSE](wallpapers/star-nest/LICENSE)). The other wallpapers are
 kabe's own and have the license of kabe.
+
+The window draws its wide capitals in the font "Syncopate" by Astigmatic, which is in
+`crates/kabe-gui/fonts` and in the program `kabe-gui`. It is under the Apache License,
+Version 2.0 ([crates/kabe-gui/fonts/LICENSE.txt](crates/kabe-gui/fonts/LICENSE.txt)).
