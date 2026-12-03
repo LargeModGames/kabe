@@ -10,6 +10,7 @@ mod win32;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 #[cfg(any(windows, target_os = "linux"))]
@@ -95,12 +96,15 @@ fn file_settings(config: Option<&Path>, library: &Library) -> Result<Settings, S
 
 fn run_shader(mut options: args::Run) -> Result<(), String> {
     let library = Library::here();
-    let file = file_settings(options.config.as_deref(), &library)?;
     let given = &mut options.settings.shader;
     *given = given.take().map(|shader| named(&library, &shader));
-    let plan = args::resolve(options.settings, file)?;
-    let (rules, scale) = (plan.rules, plan.scale);
-    let show = Show::load(plan)?;
+    let (given, config) = (options.settings, options.config);
+    // The plan from the settings file of a `reload` command, or from the file of the start.
+    let replan = move |file: Option<&Path>| {
+        let file = file_settings(file.or(config.as_deref()), &library)?;
+        args::resolve(given.clone(), file)
+    };
+    let (show, rules, scale) = Show::start(Rc::new(replan))?;
     let end = options
         .seconds
         .map(|seconds| Instant::now() + Duration::from_secs(seconds.get().into()));
@@ -129,6 +133,10 @@ fn tell(mut command: Command) -> Result<(), String> {
             .map_err(|e| format!("cannot use {}: {e}", wallpaper.display()))?;
         // The run reads the wallpaper again. This gives an error of it with no run needed.
         Wallpaper::load(wallpaper.clone(), &Values::default())?;
+    }
+    if let Command::Reload { file: Some(file) } = &mut command {
+        *file = std::path::absolute(&*file)
+            .map_err(|e| format!("cannot use {}: {e}", file.display()))?;
     }
     let answer = send(&command)?;
     match answer.strip_prefix(command::ERROR) {

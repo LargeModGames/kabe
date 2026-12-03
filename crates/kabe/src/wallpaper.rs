@@ -10,6 +10,7 @@ use crate::shader::{self, Language, Source, Uniforms, wrapped_time};
 
 /// A wallpaper that is read and checked: its shader text and the values of its manifest.
 pub struct Wallpaper {
+    origin: PathBuf,
     shader: PathBuf,
     language: Language,
     text: String,
@@ -22,6 +23,7 @@ impl Wallpaper {
     /// settings give it.
     pub fn load(path: PathBuf, values: &Values) -> Result<Self, String> {
         let mut notes = Vec::new();
+        let origin = std::path::absolute(&path).unwrap_or_else(|_| path.clone());
         let manifest = match manifest::of(&path) {
             Some(file) => {
                 let mut manifest = manifest::load(&file)
@@ -51,6 +53,7 @@ impl Wallpaper {
             std::fs::read_to_string(&shader).map_err(|e| format!("cannot read {name}: {e}"))?;
         let defines = manifest.map(|m| m.values(language)).unwrap_or_default();
         let wallpaper = Self {
+            origin,
             shader,
             language,
             text,
@@ -65,6 +68,11 @@ impl Wallpaper {
     /// The shader file of the wallpaper.
     pub fn path(&self) -> &Path {
         &self.shader
+    }
+
+    /// What was read: the folder, the manifest or the shader file, as a full path.
+    pub fn origin(&self) -> &Path {
+        &self.origin
     }
 
     /// A line for each value that the settings give to this wallpaper and that does not fit it.

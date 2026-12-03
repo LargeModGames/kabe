@@ -4,8 +4,11 @@
 #![cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 
 use std::num::NonZeroU32;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
+use kabe::command::Monitor;
+use kabe::pause::Rules;
 use kabe::settings::Values;
 use kabe::surface::Target;
 use kabe::wallpaper::Wallpaper;
@@ -19,6 +22,13 @@ struct Own {
     fps: Option<NonZeroU32>,
 }
 
+/// Makes the plan of a run from a settings file: the file of a `reload` command, or with
+/// `None` the file of the start.
+pub type Replan = Rc<dyn Fn(Option<&Path>) -> Result<Plan, String>>;
+
+/// The answer to a `reload` command whose settings have another render scale than the run.
+pub const NEW_SCALE: &str = "ok\nthe render scale changes with the next run\n";
+
 /// What a run draws: the main wallpaper, and what single monitors draw in its place.
 pub struct Show {
     main: Wallpaper,
@@ -26,6 +36,7 @@ pub struct Show {
     own: Vec<Own>,
     /// The values that the settings give to wallpapers.
     values: Values,
+    replan: Replan,
 }
 
 /// Reads a wallpaper and prints what the settings give it and it cannot take.
@@ -38,8 +49,16 @@ fn load(path: PathBuf, values: &Values) -> Result<Wallpaper, String> {
 }
 
 impl Show {
+    /// Makes the plan of the start and reads its wallpapers. The result has the pause rules
+    /// and the render scale of the plan.
+    pub fn start(replan: Replan) -> Result<(Self, Rules, NonZeroU32), String> {
+        let plan = replan(None)?;
+        let (rules, scale) = (plan.rules, plan.scale);
+        Ok((Self::load(plan, replan)?, rules, scale))
+    }
+
     /// Reads each wallpaper of `plan`.
-    pub fn load(plan: Plan) -> Result<Self, String> {
+    fn load(plan: Plan, replan: Replan) -> Result<Self, String> {
         let values = plan.values;
         let own = plan.monitors.into_iter().map(|(monitor, settings)| {
             Ok(Own {
@@ -56,7 +75,33 @@ impl Show {
             main: load(plan.shader, &values)?,
             fps: plan.rules.fps,
             values,
+            replan,
         })
+    }
+
+    /// Reads the settings again, from `file` or from the file of the start, and puts each
+    /// wallpaper that differs on its output (name, target, stale mark). The result has the
+    /// pause rules and the render scale of the new plan.
+    pub fn reload<'a>(
+        &mut self,
+        file: Option<&Path>,
+        outputs: impl Iterator<Item = (&'a str, Option<&'a mut Target>, &'a mut bool)>,
+    ) -> Result<(Rules, NonZeroU32), String> {
+        let plan = (self.replan)(file)?;
+        let (rules, scale) = (plan.rules, plan.scale);
+        let new = Self::load(plan, Rc::clone(&self.replan))?;
+        for (name, target, stale) in outputs {
+            let source = new.wallpaper(name).source();
+            if source == self.wallpaper(name).source() {
+                continue;
+            }
+            if let Some(target) = target {
+                target.set_shader(source).map_err(|e| e.to_string())?;
+            }
+            *stale = true;
+        }
+        *self = new;
+        Ok((rules, scale))
     }
 
     fn own(&self, monitor: &str) -> Option<&Own> {
@@ -124,6 +169,17 @@ impl Show {
         }
     }
 
+    /// What `kabe state` says about a monitor of this size.
+    pub fn monitor(&self, name: &str, size: [u32; 2], paused: bool) -> Monitor {
+        Monitor {
+            name: name.to_string(),
+            size,
+            fps: self.fps(name).get(),
+            paused,
+            wallpaper: self.wallpaper(name).origin().to_path_buf(),
+        }
+    }
+
     /// The line of `kabe status` for a monitor.
     pub fn status(&self, monitor: &str, paused: bool) -> String {
         format!(
@@ -137,9 +193,32 @@ impl Show {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use std::collections::BTreeMap;
+
+    use kabe::pause::OnBattery;
+    use kabe::settings::Monitor as Table;
+    use kabe::surface::FULL_SCALE;
 
     use super::*;
+
+    /// A plan maker for a show that never reads its settings again.
+    fn fixed() -> Replan {
+        Rc::new(|_| Err("no settings".to_string()))
+    }
+
+    fn plan(shader: PathBuf, fps: u32, settings: &str) -> Plan {
+        Plan {
+            shader,
+            rules: Rules {
+                fps: NonZeroU32::new(fps).unwrap(),
+                pause_covered: true,
+                on_battery: OnBattery::Pause,
+            },
+            scale: FULL_SCALE,
+            monitors: BTreeMap::new(),
+            values: kabe::settings::parse(settings).unwrap().values,
+        }
+    }
 
     #[test]
     fn a_monitor_with_its_own_table_draws_that_and_the_others_draw_the_main_wallpaper() {
@@ -148,6 +227,7 @@ mod tests {
         let wallpaper = || Wallpaper::load(star.clone(), &Values::default()).unwrap();
         let show = Show {
             values: Values::default(),
+            replan: fixed(),
             main: wallpaper(),
             fps: fps(60),
             own: vec![
@@ -179,6 +259,7 @@ mod tests {
             fps,
             own: Vec::new(),
             values: Values::default(),
+            replan: fixed(),
         };
         let mut stale = [false, false];
         fn outputs(
@@ -214,18 +295,7 @@ mod tests {
     fn the_values_of_the_settings_reach_each_wallpaper_of_the_run() {
         let star = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../wallpapers/star-nest");
         let settings = "[wallpaper.star-nest]\nmousespeed = 0.5\n";
-        let plan = Plan {
-            shader: star.clone(),
-            rules: kabe::pause::Rules {
-                fps: NonZeroU32::new(60).unwrap(),
-                pause_covered: true,
-                on_battery: kabe::pause::OnBattery::Pause,
-            },
-            scale: kabe::surface::FULL_SCALE,
-            monitors: std::collections::BTreeMap::new(),
-            values: kabe::settings::parse(settings).unwrap().values,
-        };
-        let mut show = Show::load(plan).unwrap();
+        let mut show = Show::load(plan(star.clone(), 60, settings), fixed()).unwrap();
         let speed = |show: &Show| {
             let mut values = show.wallpaper("DISPLAY1").source().defines.iter();
             let (_, value) = values.find(|(name, _)| name == "mousespeed").unwrap();
@@ -234,5 +304,70 @@ mod tests {
         assert_eq!(speed(&show), "0.5");
         show.change(star, None, std::iter::empty()).unwrap();
         assert_eq!(speed(&show), "0.5");
+    }
+
+    #[test]
+    fn a_reload_takes_the_new_plan_and_marks_each_output_whose_wallpaper_differs() {
+        let star = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../wallpapers/star-nest");
+        let upland = star.with_file_name("survey-upland");
+        // The plan of the start, then the plan of each settings file by its name.
+        let plans = {
+            let (star, upland) = (star.clone(), upland.clone());
+            move |file: Option<&Path>| match file.and_then(Path::to_str) {
+                None => Ok(plan(star.clone(), 60, "")),
+                Some("same") => Ok(plan(star.clone(), 30, "")),
+                Some("values") => Ok(plan(star.clone(), 30, "[values]\nmousespeed = 0.5\n")),
+                Some("monitor") => {
+                    let mut plan = plan(star.clone(), 144, "");
+                    let table = Table {
+                        shader: Some(upland.clone()),
+                        fps: NonZeroU32::new(24),
+                    };
+                    plan.monitors.insert("DISPLAY2".to_string(), table);
+                    plan.scale = NonZeroU32::new(50).unwrap();
+                    Ok(plan)
+                }
+                Some(other) => Err(format!("cannot read the settings in {other}")),
+            }
+        };
+        let (mut show, rules, scale) = Show::start(Rc::new(plans)).unwrap();
+        assert_eq!((rules.fps.get(), scale), (60, FULL_SCALE));
+        let mut reload = |file: &str| {
+            let mut stale = [false, false];
+            let [first, second] = &mut stale;
+            let outputs = [("DISPLAY1", None, first), ("DISPLAY2", None, second)];
+            let result = show.reload(Some(Path::new(file)), outputs.into_iter());
+            let limits = ["DISPLAY1", "DISPLAY2"].map(|name| show.fps(name).get());
+            let upland = show
+                .wallpaper("DISPLAY2")
+                .origin()
+                .ends_with("survey-upland");
+            (
+                result.map(|(rules, scale)| (rules.fps.get(), scale.get())),
+                stale,
+                limits,
+                upland,
+            )
+        };
+        assert_eq!(
+            reload("same"),
+            (Ok((30, 100)), [false, false], [30, 30], false)
+        );
+        assert_eq!(
+            reload("values"),
+            (Ok((30, 100)), [true, true], [30, 30], false)
+        );
+        assert_eq!(
+            reload("monitor"),
+            (Ok((144, 50)), [true, true], [144, 24], true)
+        );
+        let error = Err("cannot read the settings in nope".to_string());
+        assert_eq!(reload("nope"), (error, [false, false], [144, 24], true));
+        let state = show.monitor("DISPLAY2", [1920, 1080], true);
+        assert_eq!(
+            (state.fps, state.paused, state.size),
+            (24, true, [1920, 1080])
+        );
+        assert!(state.wallpaper.is_absolute() && state.wallpaper.ends_with("survey-upland"));
     }
 }

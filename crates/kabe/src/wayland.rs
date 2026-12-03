@@ -10,7 +10,7 @@ use std::path::Path;
 use std::ptr::NonNull;
 use std::time::{Duration, Instant};
 
-use kabe::command::{self, Command, ERROR};
+use kabe::command::{self, Command, ERROR, State};
 use kabe::pacing::Pacer;
 use kabe::pause::{OnBattery, Paused, Rules};
 use kabe::power;
@@ -24,7 +24,9 @@ use smithay_client_toolkit::presentation_time::{
 };
 use smithay_client_toolkit::reexports::calloop::channel;
 use smithay_client_toolkit::reexports::calloop::generic::Generic;
-use smithay_client_toolkit::reexports::calloop::{EventLoop, Interest, Mode, PostAction};
+use smithay_client_toolkit::reexports::calloop::{
+    EventLoop, Interest, LoopHandle, Mode, PostAction,
+};
 use smithay_client_toolkit::reexports::calloop_wayland_source::WaylandSource;
 use smithay_client_toolkit::reexports::client::globals::registry_queue_init;
 use smithay_client_toolkit::reexports::client::protocol::{
@@ -47,7 +49,7 @@ use smithay_client_toolkit::shm::{Shm, ShmHandler};
 use smithay_client_toolkit::{delegate_dispatch2, delegate_registry, registry_handlers};
 use wgpu::rwh::{RawDisplayHandle, RawWindowHandle, WaylandDisplayHandle, WaylandWindowHandle};
 
-use crate::show::Show;
+use crate::show::{NEW_SCALE, Show};
 
 /// An output is covered after this many frames in a row that the compositor did not show.
 const COVERED_AFTER: u32 = 3;
@@ -133,6 +135,10 @@ struct App {
     show: Show,
     rules: Rules,
     on_battery: bool,
+    /// The event loop, for the source that reports the power source.
+    events: LoopHandle<'static, App>,
+    /// The thread that reads the power source runs.
+    watches_power: bool,
     /// A `pause` command stops each output until a `resume` command.
     user_pause: bool,
     start: Instant,
@@ -177,22 +183,73 @@ impl App {
         self.user_pause || self.rules.limit(false, self.on_battery).is_none()
     }
 
+    /// Starts the thread that reads the power source, when the rules need it and it does
+    /// not run yet.
+    fn watch_power(&mut self) {
+        if self.watches_power || self.rules.on_battery == OnBattery::Draw {
+            return;
+        }
+        self.watches_power = true;
+        let (sender, receiver) = channel::channel();
+        // The read of a battery can take 0.1 s, so it must not hold up a frame.
+        std::thread::spawn(move || {
+            let mut last = false;
+            loop {
+                let now = on_battery();
+                if now != last && sender.send(now).is_err() {
+                    return;
+                }
+                last = now;
+                std::thread::sleep(POWER_POLL);
+            }
+        });
+        let source = self.events.insert_source(receiver, |event, _, app| {
+            if let channel::Event::Msg(on_battery) = event {
+                app.on_battery = on_battery;
+            }
+        });
+        if let Err(error) = source {
+            self.error.get_or_insert(error.error.to_string());
+        }
+    }
+
     /// Does a command of a second kabe and gives the answer.
     fn command(&mut self, command: Command) -> String {
         match command {
             Command::Set { wallpaper, monitor } => {
-                let outputs = self.outputs.iter_mut().map(|output| {
-                    let Output {
-                        name,
-                        target,
-                        stale,
-                        ..
-                    } = output;
-                    (name.as_str(), target.as_mut(), stale)
-                });
+                let outputs = screens(&mut self.outputs);
                 if let Err(error) = self.show.change(wallpaper, monitor.as_deref(), outputs) {
                     return format!("{ERROR}{error}\n");
                 }
+            }
+            Command::Reload { file } => {
+                let outputs = screens(&mut self.outputs);
+                match self.show.reload(file.as_deref(), outputs) {
+                    Ok((rules, scale)) => {
+                        self.rules = rules;
+                        self.watch_power();
+                        for output in &mut self.outputs {
+                            output.fps = self.show.fps(&output.name);
+                        }
+                        if scale != self.scale {
+                            return NEW_SCALE.to_string();
+                        }
+                    }
+                    Err(error) => return format!("{ERROR}{error}\n"),
+                }
+            }
+            Command::State => {
+                let monitor = |output: &Output| {
+                    let paused = self.user_pause || output.paused.is_paused();
+                    let size = output.size.map(|side| side * output.scale);
+                    self.show.monitor(&output.name, size, paused)
+                };
+                let state = State {
+                    scale: self.scale.get(),
+                    paused: self.user_pause,
+                    monitors: self.outputs.iter().map(monitor).collect(),
+                };
+                return state.text();
             }
             Command::Pause => self.user_pause = true,
             Command::Resume => self.user_pause = false,
@@ -271,6 +328,19 @@ impl App {
             .iter_mut()
             .find(|output| output.layer.wl_surface() == surface)
     }
+}
+
+/// The outputs as the show changes them: the name, the target and the stale mark of each.
+fn screens(outputs: &mut [Output]) -> impl Iterator<Item = (&str, Option<&mut Target>, &mut bool)> {
+    outputs.iter_mut().map(|output| {
+        let Output {
+            name,
+            target,
+            stale,
+            ..
+        } = output;
+        (name.as_str(), target.as_mut(), stale)
+    })
 }
 
 impl CompositorHandler for App {
@@ -605,6 +675,7 @@ pub fn run(
 
     let (instance, adapter, device, queue) = kabe::render::open(wgpu::Backends::VULKAN)?;
 
+    let mut event_loop: EventLoop<App> = EventLoop::try_new().map_err(|e| e.to_string())?;
     let mut app = App {
         registry: RegistryState::new(&globals),
         output_state: OutputState::new(&globals, &qh),
@@ -624,13 +695,14 @@ pub fn run(
         show,
         rules,
         on_battery: false,
+        events: event_loop.handle(),
+        watches_power: false,
         user_pause: false,
         start: Instant::now(),
         outputs: Vec::new(),
         stop: false,
         error: None,
     };
-    let mut event_loop: EventLoop<App> = EventLoop::try_new().map_err(|e| e.to_string())?;
     WaylandSource::new(conn.clone(), events)
         .insert(event_loop.handle())
         .map_err(|e| e.error.to_string())?;
@@ -658,29 +730,7 @@ pub fn run(
         )
         .map_err(|e| e.error.to_string())?;
 
-    if rules.on_battery != OnBattery::Draw {
-        let (sender, receiver) = channel::channel();
-        // The read of a battery can take 0.1 s, so it must not hold up a frame.
-        std::thread::spawn(move || {
-            let mut last = false;
-            loop {
-                let now = on_battery();
-                if now != last && sender.send(now).is_err() {
-                    return;
-                }
-                last = now;
-                std::thread::sleep(POWER_POLL);
-            }
-        });
-        event_loop
-            .handle()
-            .insert_source(receiver, |event, _, app| {
-                if let channel::Event::Msg(on_battery) = event {
-                    app.on_battery = on_battery;
-                }
-            })
-            .map_err(|e| e.error.to_string())?;
-    }
+    app.watch_power();
 
     loop {
         let now = Instant::now();

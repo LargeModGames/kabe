@@ -105,7 +105,8 @@ Usage: kabe run [WALLPAPER] [--fps N] [--seconds N] [--covered RULE]
                             [--battery RULE] [--scale N] [--config FILE]
        kabe shot <WALLPAPER> <PICTURE> [--size WxH] [--time S]
        kabe set <WALLPAPER> [--monitor NAME]
-       kabe pause | resume | status | restore
+       kabe reload [--config FILE]
+       kabe pause | resume | status | state | restore
        kabe [OPTIONS]
 
 Commands:
@@ -119,8 +120,12 @@ Commands:
   set <WALLPAPER>      draw another wallpaper in the run that is active: on
                        each monitor, or with --monitor on one (kabe status
                        shows the names)
+  reload               make the run read its settings file again, or with
+                       --config the file FILE
   pause, resume        stop the drawing of the run, and start it again
   status               say what each monitor of the run draws
+  state                the same for a script: a line for the run and a line
+                       for each monitor, with a tab between the parts
   restore              end a run and make the desktop normal again
 
 Options for run:
@@ -167,10 +172,12 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Parsed, String> {
         Some("run") => parse_run(args),
         Some("shot") => parse_shot(args),
         Some("set") => parse_set(args),
-        Some(word @ ("pause" | "resume" | "status")) => match args.next() {
+        Some("reload") => parse_reload(args),
+        Some(word @ ("pause" | "resume" | "status" | "state")) => match args.next() {
             None => Ok(Parsed::Command(match word {
                 "pause" => Command::Pause,
                 "resume" => Command::Resume,
+                "state" => Command::State,
                 _ => Command::Status,
             })),
             Some(other) => Err(format!("unknown argument {other}")),
@@ -246,6 +253,20 @@ fn parse_set(mut args: impl Iterator<Item = String>) -> Result<Parsed, String> {
     }
     let wallpaper = wallpaper.ok_or("set needs a wallpaper")?;
     Ok(Parsed::Command(Command::Set { wallpaper, monitor }))
+}
+
+fn parse_reload(mut args: impl Iterator<Item = String>) -> Result<Parsed, String> {
+    let mut file = None;
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--config" if file.is_none() => {
+                let name = args.next().ok_or("--config needs a settings file")?;
+                file = Some(PathBuf::from(name));
+            }
+            _ => return Err(format!("unknown argument {arg}")),
+        }
+    }
+    Ok(Parsed::Command(Command::Reload { file }))
 }
 
 fn parse_shot(mut args: impl Iterator<Item = String>) -> Result<Parsed, String> {
@@ -345,6 +366,8 @@ mod tests {
             "--monitor",
             "pause, resume",
             "status",
+            "state ",
+            "reload ",
             "restore",
             "--size",
             "--time",
@@ -637,6 +660,28 @@ mod tests {
             parse_strs(&["status"]),
             Ok(Parsed::Command(Command::Status))
         );
+        assert_eq!(parse_strs(&["state"]), Ok(Parsed::Command(Command::State)));
+        let reload = |file: Option<&str>| {
+            Ok(Parsed::Command(Command::Reload {
+                file: file.map(PathBuf::from),
+            }))
+        };
+        assert_eq!(parse_strs(&["reload"]), reload(None));
+        assert_eq!(
+            parse_strs(&["reload", "--config", "draft.toml"]),
+            reload(Some("draft.toml"))
+        );
+        assert_eq!(
+            parse_strs(&["reload", "--config"]),
+            Err("--config needs a settings file".to_string())
+        );
+        for args in [
+            &["reload", "draft.toml"][..],
+            &["reload", "--config", "a.toml", "b.toml"],
+        ] {
+            let error = parse_strs(args).unwrap_err();
+            assert!(error.starts_with("unknown argument "), "{error}");
+        }
         assert_eq!(
             parse_strs(&["set"]),
             Err("set needs a wallpaper".to_string())

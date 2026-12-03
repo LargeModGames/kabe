@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use kabe::command::{self, Command, ERROR};
+use kabe::command::{self, Command, ERROR, State};
 use kabe::pacing::Pacer;
 use kabe::pause::{Paused, Rules};
 use kabe::shader::{Uniforms, wrapped_time};
@@ -45,7 +45,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, PCWSTR, w};
 
-use crate::show::Show;
+use crate::show::{NEW_SCALE, Show};
 
 const CLASS: PCWSTR = w!("kabe-wallpaper");
 
@@ -230,7 +230,7 @@ impl Output {
 /// Draws `source` on each monitor until Ctrl+C, `kabe restore` or `end`.
 pub fn run(
     show: Show,
-    rules: Rules,
+    mut rules: Rules,
     scale: NonZeroU32,
     end: Option<Instant>,
 ) -> Result<(), String> {
@@ -261,6 +261,7 @@ pub fn run(
     let (instance, adapter, device, queue) = kabe::render::open(backends)?;
 
     // DX12 stretches a picture that is smaller than its window. Vulkan does not.
+    let asked = scale;
     let scale = if scale < FULL_SCALE && adapter.get_info().backend != wgpu::Backend::Dx12 {
         eprintln!("kabe: only DX12 can scale the picture up, so the render scale is not used");
         FULL_SCALE
@@ -304,7 +305,15 @@ pub fn run(
         pump_messages();
         let now = Instant::now();
         while let Ok((command, answer)) = requests.try_recv() {
-            let _ = answer.send(obey(command, &mut outputs, &mut show, &mut user_pause));
+            let done = obey(
+                command,
+                &mut outputs,
+                &mut show,
+                &mut user_pause,
+                &mut rules,
+                asked,
+            );
+            let _ = answer.send(done);
             // The pause rules count from this moment.
             next_poll = now;
         }
@@ -372,27 +381,58 @@ pub fn run(
     Ok(())
 }
 
-/// Does a command of a second kabe and gives the answer.
+/// The outputs as the show changes them: the name, the target and the stale mark of each.
+fn screens(outputs: &mut [Output]) -> impl Iterator<Item = (&str, Option<&mut Target>, &mut bool)> {
+    outputs.iter_mut().map(|output| {
+        let Output {
+            name,
+            target,
+            stale,
+            ..
+        } = output;
+        (name.as_str(), Some(target), stale)
+    })
+}
+
+/// Does a command of a second kabe and gives the answer. `scale` is the render scale that
+/// the run was started with.
 fn obey(
     command: Command,
     outputs: &mut [Output],
     show: &mut Show,
     user_pause: &mut bool,
+    rules: &mut Rules,
+    scale: NonZeroU32,
 ) -> String {
     match command {
         Command::Set { wallpaper, monitor } => {
-            let targets = outputs.iter_mut().map(|output| {
-                let Output {
-                    name,
-                    target,
-                    stale,
-                    ..
-                } = output;
-                (name.as_str(), Some(target), stale)
-            });
-            if let Err(error) = show.change(wallpaper, monitor.as_deref(), targets) {
+            if let Err(error) = show.change(wallpaper, monitor.as_deref(), screens(outputs)) {
                 return format!("{ERROR}{error}\n");
             }
+        }
+        Command::Reload { file } => match show.reload(file.as_deref(), screens(outputs)) {
+            Ok((new_rules, new_scale)) => {
+                *rules = new_rules;
+                for output in outputs.iter_mut() {
+                    output.fps = show.fps(&output.name);
+                }
+                if new_scale != scale {
+                    return NEW_SCALE.to_string();
+                }
+            }
+            Err(error) => return format!("{ERROR}{error}\n"),
+        },
+        Command::State => {
+            let monitor = |output: &Output| {
+                let paused = *user_pause || output.paused.is_paused();
+                show.monitor(&output.name, output.window.size, paused)
+            };
+            let state = State {
+                scale: scale.get(),
+                paused: *user_pause,
+                monitors: outputs.iter().map(monitor).collect(),
+            };
+            return state.text();
         }
         Command::Pause => *user_pause = true,
         Command::Resume => *user_pause = false,

@@ -25,6 +25,13 @@ pub enum Command {
     Resume,
     /// Say what each monitor draws.
     Status,
+    /// Say what the run draws, in the form of [`State`].
+    State,
+    /// Read the settings again: from this file, or from the file of the start.
+    Reload {
+        /// The settings file, as a full path.
+        file: Option<PathBuf>,
+    },
     /// End the run.
     Stop,
 }
@@ -41,11 +48,17 @@ impl Command {
             Self::Pause => "pause".to_string(),
             Self::Resume => "resume".to_string(),
             Self::Status => "status".to_string(),
+            Self::State => "state".to_string(),
+            Self::Reload { file: None } => "reload".to_string(),
+            Self::Reload { file: Some(file) } => format!("reload\t{}", file.to_str()?),
             Self::Stop => "stop".to_string(),
         };
-        let parts = line.matches('\t').count();
-        let plain =
-            !line.contains(['\n', '\r']) && parts == 2 * usize::from(line.starts_with("set"));
+        let parts = match self {
+            Self::Set { .. } => 3,
+            Self::Reload { file: Some(_) } => 2,
+            _ => 1,
+        };
+        let plain = !line.contains(['\n', '\r']) && line.split('\t').count() == parts;
         plain.then(|| line + "\n")
     }
 
@@ -62,10 +75,97 @@ impl Command {
             ("pause", None, None) => Self::Pause,
             ("resume", None, None) => Self::Resume,
             ("status", None, None) => Self::Status,
+            ("state", None, None) => Self::State,
+            ("reload", None, None) => Self::Reload { file: None },
+            ("reload", Some(file), None) if !file.is_empty() => Self::Reload {
+                file: Some(PathBuf::from(file)),
+            },
             ("stop", None, None) => Self::Stop,
             _ => return None,
         };
         parts.next().is_none().then_some(command)
+    }
+}
+
+/// What a run draws: the answer of [`Command::State`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct State {
+    /// The render scale of the run in percent.
+    pub scale: u32,
+    /// A `pause` command holds the run.
+    pub paused: bool,
+    /// The monitors of the run.
+    pub monitors: Vec<Monitor>,
+}
+
+/// One monitor of a run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Monitor {
+    /// The name of the monitor, as in `DISPLAY1` or `eDP-1`.
+    pub name: String,
+    /// The size of the monitor in pixels.
+    pub size: [u32; 2],
+    /// The frame limit in frames per second.
+    pub fps: u32,
+    /// The monitor draws nothing now.
+    pub paused: bool,
+    /// The wallpaper: its folder, its manifest or its shader file, as a full path.
+    pub wallpaper: PathBuf,
+}
+
+impl State {
+    /// The answer that carries the state: a line for the run, then a line for each monitor.
+    /// The parts of a line have a tab between them.
+    #[must_use]
+    pub fn text(&self) -> String {
+        let word = |paused| if paused { "paused" } else { "drawing" };
+        let mut text = format!("run\t{}\t{}\n", self.scale, word(self.paused));
+        for monitor in &self.monitors {
+            let [width, height] = monitor.size;
+            text += &format!(
+                "monitor\t{}\t{width}x{height}\t{}\t{}\t{}\n",
+                monitor.name,
+                monitor.fps,
+                word(monitor.paused),
+                monitor.wallpaper.display()
+            );
+        }
+        text
+    }
+
+    /// Reads an answer that `text` wrote.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        let paused = |word: &str| match word {
+            "paused" => Some(true),
+            "drawing" => Some(false),
+            _ => None,
+        };
+        let mut lines = text.lines();
+        let run: Vec<&str> = lines.next()?.split('\t').collect();
+        let ["run", scale, word] = run[..] else {
+            return None;
+        };
+        let monitor = |line: &str| {
+            // The path is the last part, so a tab in it does no harm.
+            let parts: Vec<&str> = line.splitn(6, '\t').collect();
+            let ["monitor", name, size, fps, word, wallpaper] = parts[..] else {
+                return None;
+            };
+            let (width, height) = size.split_once('x')?;
+            Some(Monitor {
+                name: name.to_string(),
+                size: [width.parse().ok()?, height.parse().ok()?],
+                fps: fps.parse().ok()?,
+                paused: paused(word)?,
+                wallpaper: PathBuf::from(wallpaper),
+            })
+        };
+        Some(Self {
+            scale: scale.parse().ok()?,
+            paused: paused(word)?,
+            monitors: lines.map(monitor).collect::<Option<_>>()?,
+        })
     }
 }
 
@@ -171,6 +271,11 @@ mod tests {
             Command::Pause,
             Command::Resume,
             Command::Status,
+            Command::State,
+            Command::Reload { file: None },
+            Command::Reload {
+                file: Some(PathBuf::from("C:/Users/a/kabe draft.toml")),
+            },
             Command::Stop,
         ] {
             let line = command.line().unwrap();
@@ -181,10 +286,55 @@ mod tests {
     }
 
     #[test]
+    fn the_state_of_a_run_comes_back_from_its_text() {
+        let monitor = |name: &str, paused, wallpaper: &str| Monitor {
+            name: name.to_string(),
+            size: [2560, 1440],
+            fps: 60,
+            paused,
+            wallpaper: PathBuf::from(wallpaper),
+        };
+        let state = State {
+            scale: 75,
+            paused: false,
+            monitors: vec![
+                monitor("DISPLAY1", false, "C:/walls/star nest"),
+                monitor("", true, "/home/a/walls/a\tb.glsl"),
+            ],
+        };
+        let text = state.text();
+        assert!(text.starts_with("run\t75\tdrawing\nmonitor\tDISPLAY1\t2560x1440\t60\tdrawing\t"));
+        assert_eq!(State::parse(&text), Some(state));
+        let none = State {
+            scale: 100,
+            paused: true,
+            monitors: Vec::new(),
+        };
+        assert_eq!(none.text(), "run\t100\tpaused\n");
+        assert_eq!(State::parse(&none.text()), Some(none));
+        for text in [
+            "",
+            "ok\n",
+            "run\t100\n",
+            "run\tfull\tdrawing\n",
+            "run\t100\tdrawing\nmonitor\tA\t1x1\t60\tdrawing\n",
+            "run\t100\tdrawing\nmonitor\tA\t1920\t60\tdrawing\ta.glsl\n",
+            "run\t100\tdrawing\nscreen\tA\t1x1\t60\tdrawing\ta.glsl\n",
+        ] {
+            assert_eq!(State::parse(text), None, "{text:?}");
+        }
+    }
+
+    #[test]
     fn a_part_with_a_tab_or_a_line_break_has_no_line() {
         assert_eq!(set("a\tb.glsl", None).line(), None);
         assert_eq!(set("a\nb.glsl", None).line(), None);
         assert_eq!(set("a.glsl", Some("DP\t1")).line(), None);
+        let reload = |file: &str| Command::Reload {
+            file: Some(PathBuf::from(file)),
+        };
+        assert_eq!(reload("a\tb.toml").line(), None);
+        assert_eq!(reload("a\nb.toml").line(), None);
     }
 
     #[test]
@@ -200,6 +350,9 @@ mod tests {
             "set\ta\n",
             "set\t\ta\tb\n",
             "set\t\ta.glsl",
+            "reload\t\n",
+            "reload\ta.toml\tb\n",
+            "state\tnow\n",
         ] {
             assert_eq!(Command::parse(line), None, "{line:?}");
         }
