@@ -1,8 +1,5 @@
 # Changelog
 
-All notable changes to this project are documented in this file. The format is based
-on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses
-[Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
@@ -68,3 +65,8 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
 - A table `[[picture]]` in `wallpaper.toml` draws the cover of the playing track over the
   shader. kabe reads it from a file, or downloads it when the player names an address of
   the web. "Head-Up Display: Core" shows it.
+
+
+All notable changes to this project are documented in this file. The format is based
+on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html).
