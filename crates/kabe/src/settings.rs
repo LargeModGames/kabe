@@ -8,11 +8,21 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use crate::library::Library;
+use crate::manifest::{self, Value};
 use crate::pause::OnBattery;
 use crate::surface::FULL_SCALE;
 
+/// The values that the settings give to wallpapers, in place of those of their manifests.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Values {
+    /// For each wallpaper that has a value of this name: the table `[values]`.
+    pub all: BTreeMap<String, Value>,
+    /// For one wallpaper, by the name of its folder: the tables `[wallpaper.NAME]`. They win.
+    pub own: BTreeMap<String, BTreeMap<String, Value>>,
+}
+
 /// The settings of a run. A value that nobody gave is `None`.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq)]
 pub struct Settings {
     /// The file of the wallpaper shader.
     pub shader: Option<PathBuf>,
@@ -26,6 +36,8 @@ pub struct Settings {
     pub scale: Option<NonZeroU32>,
     /// What single monitors draw in place of `shader` and `fps`, by the name of the monitor.
     pub monitors: BTreeMap<String, Monitor>,
+    /// The values for wallpapers.
+    pub values: Values,
 }
 
 /// The settings of one monitor: a table `[monitor.NAME]` of the settings file.
@@ -53,6 +65,11 @@ impl Settings {
             } else {
                 self.monitors
             },
+            values: if self.values == Values::default() {
+                other.values
+            } else {
+                self.values
+            },
         }
     }
 }
@@ -68,6 +85,10 @@ struct File {
     scale: Option<NonZeroU32>,
     #[serde(default)]
     monitor: BTreeMap<String, Monitor>,
+    #[serde(default)]
+    values: BTreeMap<String, Value>,
+    #[serde(default)]
+    wallpaper: BTreeMap<String, BTreeMap<String, Value>>,
 }
 
 #[derive(Deserialize)]
@@ -109,6 +130,14 @@ pub fn parse(text: &str) -> Result<Settings, String> {
     if file.scale.is_some_and(|scale| scale > FULL_SCALE) {
         return Err("`scale` must be a whole number from 1 to 100".to_string());
     }
+    for (name, value) in &file.values {
+        manifest::check("[values]", name, *value)?;
+    }
+    for (wallpaper, table) in &file.wallpaper {
+        for (name, value) in table {
+            manifest::check(&format!("[wallpaper.{wallpaper}]"), name, *value)?;
+        }
+    }
     Ok(Settings {
         shader: file.shader,
         fps: file.fps,
@@ -120,6 +149,10 @@ pub fn parse(text: &str) -> Result<Settings, String> {
         }),
         scale: file.scale,
         monitors: file.monitor,
+        values: Values {
+            all: file.values,
+            own: file.wallpaper,
+        },
     })
 }
 
@@ -200,7 +233,7 @@ mod tests {
                 pause_covered: Some(false),
                 on_battery: Some(OnBattery::Pause),
                 scale: fps(50),
-                monitors: BTreeMap::new(),
+                ..Settings::default()
             })
         );
     }
@@ -296,18 +329,42 @@ mod tests {
             on_battery: None,
             scale: fps(75),
             monitors: BTreeMap::new(),
+            values: Values {
+                all: BTreeMap::from([("speed".to_string(), Value::Int(2))]),
+                own: BTreeMap::new(),
+            },
         };
         assert_eq!(
-            given.or(other),
+            given.or(other.clone()),
             Settings {
-                shader: Some(PathBuf::from("a.wgsl")),
                 fps: fps(30),
-                pause_covered: Some(false),
-                on_battery: None,
-                scale: fps(75),
-                monitors: BTreeMap::new(),
+                ..other
             }
         );
+    }
+
+    #[test]
+    fn the_tables_for_wallpapers_hold_shader_values() {
+        let text = "[values]\naccent = \"#7aa2f7\"\nspeed = 2\n\
+                    [wallpaper.survey-massif]\nspeed = 3.5\nfast = true\n";
+        let values = parse(text).unwrap().values;
+        assert_eq!(values.all["accent"], Value::Colour([122, 162, 247]));
+        assert_eq!(values.all["speed"], Value::Int(2));
+        assert_eq!(values.own["survey-massif"]["speed"], Value::Float(3.5));
+        assert_eq!(values.own["survey-massif"]["fast"], Value::Bool(true));
+        assert_eq!(parse("").unwrap().values, Values::default());
+        for (text, part) in [
+            ("[values]\na = \"blue\"\n", "line 2"),
+            ("[values]\na = 5000000000\n", "`a` in [values] is too large"),
+            (
+                "[wallpaper.x]\n\"a b\" = 1\n",
+                "`a b` in [wallpaper.x] is not a name",
+            ),
+            ("[wallpaper]\nx = 1\n", "line 2"),
+        ] {
+            let error = parse(text).unwrap_err();
+            assert!(error.contains(part), "{text}: {error}");
+        }
     }
 
     #[test]

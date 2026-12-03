@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use kabe::command::send;
 use kabe::command::{self, Command};
 use kabe::library::Library;
-use kabe::settings::{self, Settings};
+use kabe::settings::{self, Settings, Values};
 use kabe::wallpaper::Wallpaper;
 
 use show::Show;
@@ -116,7 +116,8 @@ fn shot(options: args::Shot) -> Result<(), String> {
         ));
     }
     let wallpaper = named(&Library::here(), &options.wallpaper);
-    let pixels = Wallpaper::load(wallpaper)?.still(options.size, options.time)?;
+    let wallpaper = Wallpaper::load(wallpaper, &Values::default())?;
+    let pixels = wallpaper.still(options.size, options.time)?;
     std::fs::write(&options.picture, kabe::png::encode(options.size, &pixels))
         .map_err(|e| format!("cannot write {picture}: {e}"))
 }
@@ -127,7 +128,7 @@ fn tell(mut command: Command) -> Result<(), String> {
         *wallpaper = std::path::absolute(named(&Library::here(), wallpaper))
             .map_err(|e| format!("cannot use {}: {e}", wallpaper.display()))?;
         // The run reads the wallpaper again. This gives an error of it with no run needed.
-        Wallpaper::load(wallpaper.clone())?;
+        Wallpaper::load(wallpaper.clone(), &Values::default())?;
     }
     let answer = send(&command)?;
     match answer.strip_prefix(command::ERROR) {

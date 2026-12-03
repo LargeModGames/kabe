@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-use crate::settings::plain_path;
+use crate::settings::{Values, plain_path};
 use crate::shader::Language;
 
 /// The name of the manifest in the folder of a wallpaper.
@@ -82,7 +82,60 @@ impl TryFrom<Raw> for Value {
     }
 }
 
+impl Value {
+    /// The kind of the value, in the words of a message.
+    fn kind(self) -> &'static str {
+        match self {
+            Self::Bool(_) => "true or false",
+            Self::Int(_) => "a whole number",
+            Self::Float(_) => "a number",
+            Self::Colour(_) => "a colour",
+        }
+    }
+
+    /// This value in the kind of `other`. A whole number is also a number with a fraction.
+    fn like(self, other: Value) -> Option<Value> {
+        match (self, other) {
+            (Self::Int(value), Self::Float(_)) => Some(Self::Float(value as f64)),
+            _ if std::mem::discriminant(&self) == std::mem::discriminant(&other) => Some(self),
+            _ => None,
+        }
+    }
+}
+
 impl Manifest {
+    /// Takes the values that the settings give to a wallpaper with the folder name `name`.
+    /// The result has a line for each value of the wallpaper's own table that does not fit.
+    pub fn apply(&mut self, name: Option<&str>, values: &Values) -> Vec<String> {
+        let own = name.and_then(|name| Some((name, values.own.get(name)?)));
+        let own = own.iter().flat_map(|(name, table)| {
+            let entries = table.iter();
+            entries.map(move |(key, value)| (Some(*name), key, *value))
+        });
+        let all = values.all.iter().map(|(key, value)| (None, key, *value));
+        let mut notes = Vec::new();
+        for (table, key, given) in all.chain(own) {
+            let had = self.define.get(key).copied();
+            match (had.and_then(|had| given.like(had)), table) {
+                (Some(value), _) => {
+                    self.define.insert(key.clone(), value);
+                }
+                // A value of `[values]` is for the wallpapers that have it.
+                (None, None) => {}
+                (None, Some(name)) => notes.push(match had {
+                    Some(had) => format!(
+                        "[wallpaper.{name}] of the settings: `{key}` must be {}",
+                        had.kind()
+                    ),
+                    None => format!(
+                        "[wallpaper.{name}] of the settings: the wallpaper has no value `{key}`"
+                    ),
+                }),
+            }
+        }
+        notes
+    }
+
     /// The name of each `[define]` value and its text in a shader of `language`.
     #[must_use]
     pub fn values(&self, language: Language) -> Vec<(String, String)> {
@@ -113,26 +166,32 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
     let manifest: Manifest = toml::from_str(text).map_err(|e| e.to_string())?;
     plain_path(&manifest.shader)?;
     for (name, value) in &manifest.define {
-        let mut letters = name.chars();
-        let first = letters
-            .next()
-            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
-        if !first || !letters.all(|c| c.is_ascii_alphanumeric() || c == '_') {
-            return Err(format!(
-                "`{name}` in [define] is not a name for a shader value"
-            ));
-        }
-        // A shader has numbers of 32 bits.
-        let fits = match *value {
-            Value::Bool(_) | Value::Colour(_) => true,
-            Value::Int(value) => i32::try_from(value).is_ok(),
-            Value::Float(value) => (value as f32).is_finite(),
-        };
-        if !fits {
-            return Err(format!("`{name}` in [define] is too large for a shader"));
-        }
+        check("[define]", name, *value)?;
     }
     Ok(manifest)
+}
+
+/// Refuses a value of `table` that a shader cannot have.
+pub(crate) fn check(table: &str, name: &str, value: Value) -> Result<(), String> {
+    let mut letters = name.chars();
+    let first = letters
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
+    if !first || !letters.all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return Err(format!(
+            "`{name}` in {table} is not a name for a shader value"
+        ));
+    }
+    // A shader has numbers of 32 bits.
+    let fits = match value {
+        Value::Bool(_) | Value::Colour(_) => true,
+        Value::Int(value) => i32::try_from(value).is_ok(),
+        Value::Float(value) => (value as f32).is_finite(),
+    };
+    if !fits {
+        return Err(format!("`{name}` in {table} is too large for a shader"));
+    }
+    Ok(())
 }
 
 /// Reads a manifest. Its shader path counts from the folder of the manifest.
@@ -249,6 +308,37 @@ zoom = 1.0
             let error = parse(&format!("shader = \"a.glsl\"\n[define]\n{define}\n")).unwrap_err();
             assert!(error.contains(part), "{define}: {error}");
         }
+    }
+
+    #[test]
+    fn the_settings_give_values_to_a_wallpaper_that_has_them() {
+        let text = "shader = \"a.wgsl\"\n[define]\nspeed = 6.0\nsteps = 20\nfast = true\n\
+                    accent = \"#7aa2f7\"\n";
+        let settings = "[values]\nspeed = 2\naccent = \"#ff8000\"\nother = 1\nfast = 3\n\
+                        [wallpaper.massif]\nspeed = 3.5\nsteps = 2.5\nnope = 1\n\
+                        [wallpaper.upland]\nspeed = 9.0\n";
+        let values = crate::settings::parse(settings).unwrap().values;
+        let mut manifest = parse(text).unwrap();
+        let notes = manifest.apply(Some("massif"), &values);
+        assert_eq!(manifest.define["speed"], Value::Float(3.5));
+        assert_eq!(manifest.define["accent"], Value::Colour([255, 128, 0]));
+        assert_eq!(manifest.define["steps"], Value::Int(20));
+        assert_eq!(manifest.define["fast"], Value::Bool(true));
+        assert_eq!(manifest.define.len(), 4);
+        assert_eq!(
+            notes,
+            [
+                "[wallpaper.massif] of the settings: the wallpaper has no value `nope`",
+                "[wallpaper.massif] of the settings: `steps` must be a whole number",
+            ]
+        );
+        // A wallpaper with no table of its own takes `[values]`: a whole number for a float.
+        let mut manifest = parse(text).unwrap();
+        assert!(manifest.apply(Some("other"), &values).is_empty());
+        assert_eq!(manifest.define["speed"], Value::Float(2.0));
+        let mut manifest = parse(text).unwrap();
+        assert!(manifest.apply(None, &Values::default()).is_empty());
+        assert_eq!(manifest, parse(text).unwrap());
     }
 
     #[test]

@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use crate::manifest;
 use crate::render::{self, Renderer, STILL_FORMAT};
+use crate::settings::Values;
 use crate::shader::{self, Language, Source, Uniforms, wrapped_time};
 
 /// A wallpaper that is read and checked: its shader text and the values of its manifest.
@@ -13,16 +14,22 @@ pub struct Wallpaper {
     language: Language,
     text: String,
     defines: Vec<(String, String)>,
+    notes: Vec<String>,
 }
 
 impl Wallpaper {
-    /// Reads the shader file or the wallpaper folder at `path`.
-    pub fn load(path: PathBuf) -> Result<Self, String> {
+    /// Reads the shader file or the wallpaper folder at `path`, with the values that the
+    /// settings give it.
+    pub fn load(path: PathBuf, values: &Values) -> Result<Self, String> {
+        let mut notes = Vec::new();
         let manifest = match manifest::of(&path) {
-            Some(file) => Some(
-                manifest::load(&file)
-                    .map_err(|e| format!("cannot read the wallpaper in {}: {e}", file.display()))?,
-            ),
+            Some(file) => {
+                let mut manifest = manifest::load(&file)
+                    .map_err(|e| format!("cannot read the wallpaper in {}: {e}", file.display()))?;
+                let folder = file.parent().and_then(Path::file_name);
+                notes = manifest.apply(folder.and_then(|name| name.to_str()), values);
+                Some(manifest)
+            }
             None => None,
         };
         let shader = manifest.as_ref().map_or(path, |m| m.shader.clone());
@@ -48,6 +55,7 @@ impl Wallpaper {
             language,
             text,
             defines,
+            notes,
         };
         shader::validate(wallpaper.source())
             .map_err(|e| format!("{}: {e}", wallpaper.shader.display()))?;
@@ -57,6 +65,11 @@ impl Wallpaper {
     /// The shader file of the wallpaper.
     pub fn path(&self) -> &Path {
         &self.shader
+    }
+
+    /// A line for each value that the settings give to this wallpaper and that does not fit it.
+    pub fn notes(&self) -> &[String] {
+        &self.notes
     }
 
     /// The shader text with its language and the values of the manifest.
@@ -106,7 +119,7 @@ mod tests {
         let mut count = 0;
         for entry in std::fs::read_dir(folder).unwrap() {
             let path = entry.unwrap().path();
-            let wallpaper = Wallpaper::load(path.clone()).unwrap();
+            let wallpaper = Wallpaper::load(path.clone(), &Values::default()).unwrap();
             let pixels = match wallpaper.still([64, 36], 10) {
                 Ok(pixels) => pixels,
                 Err(error) if error.starts_with("cannot find a graphics adapter") => {
@@ -142,7 +155,7 @@ mod tests {
             if OTHER.iter().any(|name| path.ends_with(name)) {
                 continue;
             }
-            let mut wallpaper = Wallpaper::load(path.clone()).unwrap();
+            let mut wallpaper = Wallpaper::load(path.clone(), &Values::default()).unwrap();
             // The speed of the manifest, then one that is not a whole number.
             for speed in [None, Some("2.3")] {
                 if let Some(speed) = speed {
@@ -169,6 +182,35 @@ mod tests {
                     path.display()
                 );
             }
+        }
+    }
+
+    #[test]
+    fn a_value_of_the_settings_changes_the_picture() {
+        let _gpu = GPU.lock();
+        let scratch = std::env::temp_dir().join(format!("kabe-values-{}", std::process::id()));
+        let folder = scratch.join("flat");
+        std::fs::create_dir_all(&folder).unwrap();
+        let shader =
+            "fn main_image(p: vec2<f32>) -> vec4<f32> {\n    return vec4<f32>(tint, 1.0);\n}\n";
+        std::fs::write(folder.join("flat.wgsl"), shader).unwrap();
+        let manifest = "shader = \"flat.wgsl\"\n[define]\ntint = \"#000000\"\n";
+        std::fs::write(folder.join(manifest::FILE), manifest).unwrap();
+        let settings = "[values]\ntint = \"#7aa2f7\"\n[wallpaper.flat]\nnope = 1\n";
+        let values = crate::settings::parse(settings).unwrap().values;
+        let wallpaper = Wallpaper::load(folder, &values);
+        let _ = std::fs::remove_dir_all(&scratch);
+        let wallpaper = wallpaper.unwrap();
+        assert_eq!(
+            wallpaper.notes(),
+            ["[wallpaper.flat] of the settings: the wallpaper has no value `nope`"]
+        );
+        match wallpaper.still([4, 4], 0) {
+            Ok(pixels) => assert_eq!(pixels[..4], [122, 162, 247, 255]),
+            Err(error) if error.starts_with("cannot find a graphics adapter") => {
+                eprintln!("skipping the wallpaper test: {error}");
+            }
+            Err(error) => panic!("{error}"),
         }
     }
 }

@@ -6,11 +6,11 @@ use std::path::PathBuf;
 
 use kabe::command::Command;
 use kabe::pause::{OnBattery, Rules};
-use kabe::settings::{Monitor, Settings};
+use kabe::settings::{Monitor, Settings, Values};
 use kabe::surface::FULL_SCALE;
 
 /// What the command line asks for.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub enum Parsed {
     /// Print [`HELP`] and exit.
     Help,
@@ -27,7 +27,7 @@ pub enum Parsed {
 }
 
 /// The arguments of `kabe run`.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq)]
 pub struct Run {
     /// The settings that the command line gives.
     pub settings: Settings,
@@ -51,7 +51,7 @@ pub struct Shot {
 }
 
 /// What a run draws and how.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub struct Plan {
     /// The shader file or the wallpaper folder of the main wallpaper.
     pub shader: PathBuf,
@@ -61,6 +61,8 @@ pub struct Plan {
     pub scale: NonZeroU32,
     /// What single monitors draw in place of the main wallpaper and limit, by name.
     pub monitors: BTreeMap<String, Monitor>,
+    /// The values that the settings give to wallpapers.
+    pub values: Values,
 }
 
 /// The plan of a run from the `given` command line and the settings `file`. `given` wins.
@@ -88,6 +90,7 @@ pub fn resolve(given: Settings, mut file: Settings) -> Result<Plan, String> {
         rules,
         scale: settings.scale.unwrap_or(FULL_SCALE),
         monitors: settings.monitors,
+        values: settings.values,
     })
 }
 
@@ -146,7 +149,9 @@ Settings:
   The file kabe.toml in %APPDATA%\\kabe (Windows) or ~/.config/kabe (Linux)
   can set shader, fps, covered, battery and scale. A table [monitor.NAME]
   sets shader and fps for one monitor: NAME is as in the end line of a run
-  (DISPLAY1, eDP-1). An option of the command wins, on each monitor.
+  (DISPLAY1, eDP-1). An option of the command wins, on each monitor. A table
+  [values] gives its values to each wallpaper that has a value of that name,
+  and a table [wallpaper.NAME] to the wallpaper in the folder NAME.
 
 Options:
   -h, --help           print this help
@@ -396,7 +401,7 @@ mod tests {
             pause_covered: Some(false),
             on_battery: Some(OnBattery::Draw),
             scale: NonZeroU32::new(50),
-            monitors: BTreeMap::new(),
+            ..Settings::default()
         };
         let rules = Rules {
             fps: NonZeroU32::new(30).unwrap(),
@@ -408,6 +413,7 @@ mod tests {
             rules,
             scale: NonZeroU32::new(50).unwrap(),
             monitors: BTreeMap::new(),
+            values: Values::default(),
         };
         assert_eq!(resolve(given, file), Ok(plan));
     }
@@ -458,6 +464,7 @@ mod tests {
             rules,
             scale: NonZeroU32::new(100).unwrap(),
             monitors: BTreeMap::new(),
+            values: Values::default(),
         };
         assert_eq!(resolve(given, Settings::default()), Ok(plan));
         let error = resolve(Settings::default(), Settings::default()).unwrap_err();
@@ -494,7 +501,7 @@ mod tests {
     fn run_reads_the_rule_for_a_covered_monitor() {
         let covered = |rule| match parse_strs(&["run", "a.wgsl", "--covered", rule]) {
             Ok(Parsed::Run(run)) => Ok(run.settings.pause_covered),
-            other => Err(other),
+            other => Err(format!("{other:?}")),
         };
         assert_eq!(covered("pause"), Ok(Some(true)));
         assert_eq!(covered("draw"), Ok(Some(false)));
@@ -513,7 +520,7 @@ mod tests {
     fn run_reads_the_rule_for_battery_power() {
         let battery = |rule| match parse_strs(&["run", "a.wgsl", "--battery", rule]) {
             Ok(Parsed::Run(run)) => Ok(run.settings.on_battery),
-            other => Err(other),
+            other => Err(format!("{other:?}")),
         };
         assert_eq!(battery("pause"), Ok(Some(OnBattery::Pause)));
         assert_eq!(battery("draw"), Ok(Some(OnBattery::Draw)));
@@ -537,7 +544,7 @@ mod tests {
     fn run_reads_the_render_scale() {
         let scale = |value| match parse_strs(&["run", "a.wgsl", "--scale", value]) {
             Ok(Parsed::Run(run)) => Ok(run.settings.scale),
-            other => Err(other),
+            other => Err(format!("{other:?}")),
         };
         assert_eq!(scale("50"), Ok(NonZeroU32::new(50)));
         assert_eq!(scale("100"), Ok(NonZeroU32::new(100)));

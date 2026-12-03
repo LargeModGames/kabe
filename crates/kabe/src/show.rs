@@ -6,6 +6,7 @@
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 
+use kabe::settings::Values;
 use kabe::surface::Target;
 use kabe::wallpaper::Wallpaper;
 
@@ -23,22 +24,38 @@ pub struct Show {
     main: Wallpaper,
     fps: NonZeroU32,
     own: Vec<Own>,
+    /// The values that the settings give to wallpapers.
+    values: Values,
+}
+
+/// Reads a wallpaper and prints what the settings give it and it cannot take.
+fn load(path: PathBuf, values: &Values) -> Result<Wallpaper, String> {
+    let wallpaper = Wallpaper::load(path, values)?;
+    for note in wallpaper.notes() {
+        eprintln!("kabe: {note}");
+    }
+    Ok(wallpaper)
 }
 
 impl Show {
     /// Reads each wallpaper of `plan`.
     pub fn load(plan: Plan) -> Result<Self, String> {
+        let values = plan.values;
         let own = plan.monitors.into_iter().map(|(monitor, settings)| {
             Ok(Own {
                 monitor,
-                wallpaper: settings.shader.map(Wallpaper::load).transpose()?,
+                wallpaper: settings
+                    .shader
+                    .map(|path| load(path, &values))
+                    .transpose()?,
                 fps: settings.fps,
             })
         });
         Ok(Self {
-            main: Wallpaper::load(plan.shader)?,
-            fps: plan.rules.fps,
             own: own.collect::<Result<_, String>>()?,
+            main: load(plan.shader, &values)?,
+            fps: plan.rules.fps,
+            values,
         })
     }
 
@@ -66,7 +83,7 @@ impl Show {
         monitor: Option<&str>,
         outputs: impl Iterator<Item = (&'a str, Option<&'a mut Target>, &'a mut bool)>,
     ) -> Result<(), String> {
-        let wallpaper = Wallpaper::load(path)?;
+        let wallpaper = load(path, &self.values)?;
         let mut found = monitor.is_none();
         for (name, target, stale) in outputs {
             if monitor.is_some_and(|monitor| !monitor.eq_ignore_ascii_case(name)) {
@@ -128,8 +145,9 @@ mod tests {
     fn a_monitor_with_its_own_table_draws_that_and_the_others_draw_the_main_wallpaper() {
         let star = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../wallpapers/star-nest");
         let fps = |rate| NonZeroU32::new(rate).unwrap();
-        let wallpaper = || Wallpaper::load(star.clone()).unwrap();
+        let wallpaper = || Wallpaper::load(star.clone(), &Values::default()).unwrap();
         let show = Show {
+            values: Values::default(),
             main: wallpaper(),
             fps: fps(60),
             own: vec![
@@ -157,9 +175,10 @@ mod tests {
         let star = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../wallpapers/star-nest");
         let fps = NonZeroU32::new(60).unwrap();
         let mut show = Show {
-            main: Wallpaper::load(star.clone()).unwrap(),
+            main: Wallpaper::load(star.clone(), &Values::default()).unwrap(),
             fps,
             own: Vec::new(),
+            values: Values::default(),
         };
         let mut stale = [false, false];
         fn outputs(
@@ -189,5 +208,31 @@ mod tests {
             show.status("DISPLAY1", false)
                 .starts_with("monitor DISPLAY1: ")
         );
+    }
+
+    #[test]
+    fn the_values_of_the_settings_reach_each_wallpaper_of_the_run() {
+        let star = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../wallpapers/star-nest");
+        let settings = "[wallpaper.star-nest]\nmousespeed = 0.5\n";
+        let plan = Plan {
+            shader: star.clone(),
+            rules: kabe::pause::Rules {
+                fps: NonZeroU32::new(60).unwrap(),
+                pause_covered: true,
+                on_battery: kabe::pause::OnBattery::Pause,
+            },
+            scale: kabe::surface::FULL_SCALE,
+            monitors: std::collections::BTreeMap::new(),
+            values: kabe::settings::parse(settings).unwrap().values,
+        };
+        let mut show = Show::load(plan).unwrap();
+        let speed = |show: &Show| {
+            let mut values = show.wallpaper("DISPLAY1").source().defines.iter();
+            let (_, value) = values.find(|(name, _)| name == "mousespeed").unwrap();
+            value.clone()
+        };
+        assert_eq!(speed(&show), "0.5");
+        show.change(star, None, std::iter::empty()).unwrap();
+        assert_eq!(speed(&show), "0.5");
     }
 }
