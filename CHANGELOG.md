@@ -70,6 +70,8 @@
 - Text, pictures and the new `kabe.area` (`iArea` in GLSL) keep clear of the taskbar on
   Windows and of the bars on Hyprland. "Head-Up Display: Core" draws its corners and its
   rings in that free part.
+- `{media.line}` and `{media.next}` show the lyrics of the playing track in time with it,
+  from the timed lyrics of LRCLIB. "Head-Up Display: Core" shows them at its bottom right.
 
 
 All notable changes to this project are documented in this file. The format is based

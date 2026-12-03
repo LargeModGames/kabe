@@ -43,6 +43,7 @@ align = "right"
 colour = "foreground"
 
 # The playing track. Its cover and these lines are not there while no player has a track.
+# The lyrics come from LRCLIB, and their lines are empty for a song that it has no timed lyrics of.
 [[picture]]
 picture = "media.art"
 x = 3.2
@@ -70,3 +71,19 @@ x = 3.2
 y = 92.4
 size = 1.4
 colour = "foreground"
+
+[[text]]
+text = "{media.line}"
+x = 96.8
+y = 88
+size = 2
+align = "right"
+colour = "foreground"
+
+[[text]]
+text = "{media.next}"
+x = 96.8
+y = 92.4
+size = 1.4
+align = "right"
+colour = "accent"
