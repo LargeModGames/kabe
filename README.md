@@ -239,6 +239,12 @@ its MPRIS plugin, and on Windows the players that the media controls of Windows 
 more than one player runs, kabe takes the one that plays. kabe looks once a second, and
 only when a wallpaper shows the track.
 
+Two more parts show the lyrics in time with the track: `{media.line}` is the line that is
+sung now, and `{media.next}` the line after it. kabe asks LRCLIB (`lrclib.net`) for the timed
+lyrics of each track: it sends the title, the artists and the length of the track there,
+and only for a wallpaper with such a part. The two parts are empty for a song that LRCLIB
+has no timed lyrics of, and while the song has not reached its first line.
+
 A table `[[picture]]` puts the cover of the playing track over the shader, under the text:
 
 ```toml
@@ -255,8 +261,8 @@ round = 8              # how round the corners are: 0 (default) is a square, 100
 a cover that is not one. It is not there while no player has a track, and while the player
 names no cover or kabe cannot load it. On Linux a player names its cover as a file or as an
 address of the web. For an address of the web, kabe downloads the cover: this is the only
-time that `kabe` uses the network, and it does so only for a wallpaper with such a table,
-one time for each track. On Windows the media session gives the cover itself, with no
+time that `kabe` uses the network besides the lyrics, and it does so only for a wallpaper
+with such a table, one time for each track. On Windows the media session gives the cover itself, with no
 download. The covers work for JPEG, PNG and WebP.
 
 ### The library

@@ -9,6 +9,7 @@ use glyphon::{
 };
 use serde::Deserialize;
 
+use crate::lyrics;
 use crate::media::{self, Media};
 use crate::render::{part, point};
 
@@ -147,11 +148,14 @@ impl Layer {
     ) -> Result<(), String> {
         let now = Local::now();
         let wanted = lines.iter().any(|line| media::wanted(&line.text));
-        let media = if wanted {
+        let mut media = if wanted {
             media::now()
         } else {
             Media::default()
         };
+        if lines.iter().any(|line| lyrics::wanted(&line.text)) {
+            lyrics::fill(&mut media);
+        }
         let resized = self.made_for != (size, area);
         let mut changed = resized;
         let empty = || (String::new(), Buffer::new_empty(Metrics::new(1.0, 1.0)));

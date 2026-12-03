@@ -2,6 +2,7 @@
 
 pub mod command;
 pub mod library;
+pub mod lyrics;
 pub mod manifest;
 pub mod media;
 pub mod pacing;

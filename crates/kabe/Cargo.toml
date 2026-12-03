@@ -20,12 +20,14 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 glyphon = "0.12"
 pollster = "1"
 serde = { version = "1", features = ["derive"] }
+# Reads the answers of LRCLIB, the source of the lyrics.
+serde_json = "1"
 toml = { version = "1", default-features = false, features = ["std", "serde", "parse"] }
+# Downloads the cover of the playing track on Linux, and its lyrics.
+ureq = { version = "3", default-features = false, features = ["rustls"] }
 wgpu = { version = "=30.0.2", default-features = false, features = ["std", "dx12", "vulkan", "wgsl", "glsl"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-# Downloads the cover of the playing track.
-ureq = { version = "3", default-features = false, features = ["rustls"] }
 # The playing track of the system, over D-Bus (MPRIS).
 zbus = { version = "6", default-features = false, features = ["default-rt"] }
 # `system` links libwayland-client: Vulkan needs its wl_display and wl_surface pointers.

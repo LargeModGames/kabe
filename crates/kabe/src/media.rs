@@ -22,6 +22,10 @@ pub struct Media {
     /// The address of the cover of the track: a `file://` or an `https://` address. It is
     /// empty on Windows, where the cover comes from the media session itself.
     pub art: String,
+    /// The line of the lyrics that is sung now. It is empty while kabe knows no lyrics.
+    pub line: String,
+    /// The line of the lyrics after [`Media::line`].
+    pub next: String,
 }
 
 /// The cover of a track as pixels.
@@ -35,7 +39,9 @@ pub struct Cover {
 
 /// The names of the parts of a line of text that the playing track fills, as in
 /// `{media.title}`.
-pub const NAMES: [&str; 5] = ["title", "artist", "album", "position", "length"];
+pub const NAMES: [&str; 7] = [
+    "title", "artist", "album", "position", "length", "line", "next",
+];
 
 /// The start of a part of a line of text that the playing track fills.
 const PART: &str = "{media.";
@@ -65,6 +71,8 @@ impl Media {
             "album" => self.album.clone(),
             "position" => clock(self.position),
             "length" => clock(self.length),
+            "line" => self.line.clone(),
+            "next" => self.next.clone(),
             _ => return None,
         })
     }
@@ -367,6 +375,7 @@ mod mpris {
             position: seconds(property("Position")),
             length: seconds(tag("mpris:length")),
             art: tag("mpris:artUrl").map(text).unwrap_or_default(),
+            ..Media::default()
         }
     }
 
@@ -425,6 +434,7 @@ mod mpris {
                 position: 61.5,
                 length: 366.0,
                 art: "file:///tmp/a%20b.png".to_string(),
+                ..Media::default()
             };
             assert_eq!(media(&properties), expected);
             assert_eq!(media(&HashMap::new()), Media::default());
@@ -551,7 +561,7 @@ mod smtc {
             playing: session.GetPlaybackInfo()?.PlaybackStatus()? == Status::Playing,
             position: seconds(timeline.Position()?.Duration),
             length: seconds(timeline.EndTime()?.Duration).max(0.0),
-            art: String::new(),
+            ..Media::default()
         };
         // The position is that of the moment when the player last said it.
         let updated = timeline.LastUpdatedTime()?.UniversalTime;
@@ -619,6 +629,8 @@ mod tests {
             position: 61.5,
             length: 366.0,
             art: String::new(),
+            line: "la la".to_string(),
+            next: String::new(),
         }
     }
 
@@ -633,6 +645,7 @@ mod tests {
             track.fill("{media.position} of {media.length}").unwrap(),
             "1:01 of 6:06"
         );
+        assert_eq!(track.fill("> {media.line}{media.next}").unwrap(), "> la la");
         assert_eq!(track.fill("{media.nope}"), Err("nope"));
         assert_eq!(track.fill("{media.title"), Err("title"));
         assert!(wanted("a {media.title}") && !wanted("{title}"));
