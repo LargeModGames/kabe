@@ -305,7 +305,10 @@ without it.
   parts "Shipped" and "Mine". Choose a display at the top right ("All monitors" or one of
   them), then click a wallpaper: the desktop shows it at once. The column at the right
   has a field for each value of the wallpaper. A change goes to the desktop while you
-  make it, and into the table `[wallpaper.NAME]` of the settings file.
+  make it, and into the table `[wallpaper.NAME]` of the settings file. While a pause rule
+  holds the monitor, as on battery power, the desktop shows one new picture for each
+  change and then stands still: the column says "Paused by a rule", and the picture in
+  the window moves on.
 - **Settings.** The frame limit, the render scale, the pause rules, the palette (the
   table `[values]`), the frame limit of each monitor, the start at login, and the folders
   of kabe. The window takes its own colours from the palette. A new render scale needs a

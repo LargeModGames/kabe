@@ -54,4 +54,5 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project us
   live. A click shows a wallpaper on the desktop at once, the values of a wallpaper and
   the settings of the run change while you watch, OK writes `kabe.toml` and Cancel puts
   back what was there. The window starts and stops the run, sets the start at login, and
-  adds own wallpapers to the library.
+  adds own wallpapers to the library. It says when a pause rule holds a monitor, as on
+  battery power.
