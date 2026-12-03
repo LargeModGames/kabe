@@ -7,8 +7,10 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, ColorImage, TextureHandle, TextureId, TextureOptions};
 use eframe::egui_wgpu::RenderState;
 use eframe::wgpu;
+use kabe::picture::Picture;
 use kabe::render::{Area, Renderer, STILL_FORMAT};
 use kabe::shader::{Language, Source, Uniforms, local_date, wrapped_time};
+use kabe::text::Line;
 use kabe::wallpaper::Wallpaper;
 
 /// A number that differs when the shader text or a value of a wallpaper differs.
@@ -41,6 +43,8 @@ pub struct Stage {
     start: Instant,
     last: Instant,
     frames: u32,
+    /// The time of the picture while it stands still.
+    held: Option<Duration>,
     /// Why the wallpaper cannot draw.
     pub error: Option<String>,
 }
@@ -59,7 +63,49 @@ impl Stage {
             start: now,
             last: now,
             frames: 0,
+            held: None,
             error: None,
+        }
+    }
+
+    /// Replaces the text lines and the pictures of the wallpaper on the stage at once, with
+    /// no new shader.
+    pub fn layers(&mut self, lines: &[Line], pictures: &[Picture]) {
+        if let Some(renderer) = &mut self.renderer {
+            renderer.set_layers(lines, pictures);
+            // The wallpaper that comes next is not the one that was shown.
+            self.shown = None;
+        }
+    }
+
+    /// Where each text line and each picture was in the last frame, in its pixels: left,
+    /// top, right, bottom.
+    pub fn boxes(&self) -> (Vec<[f32; 4]>, Vec<[f32; 4]>) {
+        let Some(renderer) = &self.renderer else {
+            return Default::default();
+        };
+        (renderer.line_boxes().to_vec(), renderer.picture_boxes())
+    }
+
+    /// The time of the picture since its start.
+    pub fn clock(&self) -> Duration {
+        self.held.unwrap_or_else(|| self.start.elapsed())
+    }
+
+    /// Says if the time of the picture stands still.
+    pub fn is_held(&self) -> bool {
+        self.held.is_some()
+    }
+
+    /// Makes the time of the picture stand still, or go on from where it stood.
+    pub fn hold(&mut self, hold: bool) {
+        match (hold, self.held) {
+            (true, None) => self.held = Some(self.start.elapsed()),
+            (false, Some(held)) => {
+                self.start = Instant::now() - held;
+                self.held = None;
+            }
+            _ => {}
         }
     }
 
@@ -99,6 +145,7 @@ impl Stage {
     /// text and pictures inside `area`. Gives the texture for the window, or `None` while
     /// there is no picture.
     pub fn draw(&mut self, size: [u32; 2], mouse: [f32; 2], area: Area) -> Option<TextureId> {
+        let clock = self.clock();
         let renderer = self.renderer.as_mut()?;
         renderer.set_area(area);
         let size =
@@ -139,7 +186,7 @@ impl Stage {
         let uniforms = Uniforms {
             resolution: size.map(|side| side as f32),
             mouse,
-            time: wrapped_time(now - self.start),
+            time: wrapped_time(clock),
             delta: (now - self.last).as_secs_f32(),
             frame: self.frames,
             date: local_date(),

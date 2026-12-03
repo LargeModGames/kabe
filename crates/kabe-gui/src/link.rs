@@ -92,6 +92,11 @@ impl Link {
 
 /// Sends a command and gives the answer. An answer that reports a failure is an error.
 pub fn tell(command: &Command) -> Result<String, String> {
+    // A check script keeps the window away from the run of the user.
+    #[cfg(debug_assertions)]
+    if std::env::var_os("KABE_GUI_TEST_ALONE").is_some_and(|alone| !alone.is_empty()) {
+        return Err("no run is active".to_string());
+    }
     let answer = send(command)?;
     match answer.strip_prefix(command::ERROR) {
         Some(error) => Err(error.trim_end().to_string()),

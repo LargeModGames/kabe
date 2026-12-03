@@ -8,7 +8,7 @@ use eframe::egui::{self, Align, Align2, Color32, Layout, Rect, Sense, Stroke, Ui
 use kabe::manifest::Value;
 use kabe::pause::OnBattery;
 
-use super::{App, Shown, rect_at, region};
+use super::{App, Shown, open, rect_at, region};
 use crate::look::Look;
 use crate::widgets::{self, FIELD, TEXT, mono, plain, strong};
 
@@ -60,22 +60,8 @@ const PRESETS: [(&str, [[u8; 3]; 3]); 7] = [
 /// The frame limit of a run that has none in its settings.
 const DEFAULT_FPS: &str = "60";
 
-/// Opens a folder in the file manager of the system, or a file in the program for it. A
-/// folder that is not there yet is made first.
-fn open(path: &Path) {
-    if path.extension().is_none() {
-        let _ = std::fs::create_dir_all(path);
-    }
-    let program = if cfg!(windows) {
-        "explorer"
-    } else {
-        "xdg-open"
-    };
-    let _ = std::process::Command::new(program).arg(path).spawn();
-}
-
 /// A path as the window shows it: with the short name of the folder of the user in front.
-fn short(path: &Path) -> String {
+pub(super) fn short(path: &Path) -> String {
     let folders: &[(&str, &str)] = if cfg!(windows) {
         &[("APPDATA", "%APPDATA%"), ("LOCALAPPDATA", "%LOCALAPPDATA%")]
     } else {

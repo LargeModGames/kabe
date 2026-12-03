@@ -1,0 +1,26 @@
+name = "My head-up display"
+shader = "hud.wgsl"
+
+[define]
+# The colours of the theme.
+background = "#1a1b26"
+foreground = "#c0caf5"
+accent = "#7aa2f7"
+# How fast the arc turns.
+speed = 6.0
+
+[[text]]
+text = "%H:%M"
+x = 50
+y = 40
+size = 12
+align = "centre"
+colour = "foreground"
+
+[[text]]
+text = "%A %-d %B"
+x = 50
+y = 54
+size = 2.4
+align = "centre"
+colour = "accent"

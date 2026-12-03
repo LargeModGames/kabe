@@ -28,7 +28,7 @@ pub struct Test {
 
 impl Test {
     /// Reads `KABE_GUI_TEST`: steps with `;` between them, each one a time in milliseconds
-    /// and `click X Y`, `select`, `text WORDS`, `ok` or `cancel`. `KABE_GUI_TEST_SECONDS`
+    /// and `click X Y`, `drag X Y X Y`, `select`, `text WORDS`, `ok` or `cancel`. `KABE_GUI_TEST_SECONDS`
     /// closes the window after that time.
     pub fn from_env() -> Self {
         let script = std::env::var("KABE_GUI_TEST").unwrap_or_default();
@@ -52,6 +52,15 @@ impl Test {
                     steps.push_back((at, Step::Move(pos)));
                     steps.push_back((at + Duration::from_millis(60), Step::Button(pos, true)));
                     steps.push_back((at + Duration::from_millis(120), Step::Button(pos, false)));
+                }
+                "drag" => {
+                    let (from, to) = (pos2(number(), number()), pos2(number(), number()));
+                    let step = Duration::from_millis(60);
+                    steps.push_back((at, Step::Move(from)));
+                    steps.push_back((at + step, Step::Button(from, true)));
+                    steps.push_back((at + step * 2, Step::Move(from + (to - from) / 2.0)));
+                    steps.push_back((at + step * 3, Step::Move(to)));
+                    steps.push_back((at + step * 4, Step::Button(to, false)));
                 }
                 "text" => steps.push_back((at, Step::Text(words.collect::<Vec<_>>().join(" ")))),
                 "select" => {

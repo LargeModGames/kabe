@@ -1,5 +1,6 @@
 //! The window: what it knows, and what happens to its changes.
 
+mod editor;
 mod library;
 mod settings;
 #[cfg(debug_assertions)]
@@ -42,6 +43,8 @@ const NO_RUN: &str = "no run is active";
 enum Screen {
     /// The live picture, the library and the values of a wallpaper.
     Library,
+    /// One wallpaper, with its layers and their fields.
+    Editor,
     /// The run, the colours, the monitors and the folders.
     Settings,
 }
@@ -107,6 +110,8 @@ pub struct App {
     /// kabe starts at login: as the switch says, and as the system had it at the start.
     login: bool,
     login_was: bool,
+    /// The Editor and the wallpaper that is open in it.
+    editor: editor::Editor,
     /// The file dialog of "Add wallpaper", while it is open.
     adding: Option<mpsc::Receiver<Option<PathBuf>>>,
     /// The window ends.
@@ -200,6 +205,7 @@ impl App {
             runner: None,
             login: false,
             login_was: false,
+            editor: editor::Editor::new(),
             adding: None,
             done: false,
             #[cfg(debug_assertions)]
@@ -238,6 +244,8 @@ impl App {
             manifest.apply(Some(&entry.name), &settings.values);
             let mut hasher = DefaultHasher::new();
             format!("{:?}", manifest.define).hash(&mut hasher);
+            // A wallpaper that the Editor saved is a new one.
+            entry.changed.hash(&mut hasher);
             hasher.finish()
         };
         let keys = self.entries.iter().map(key).collect();
@@ -271,8 +279,12 @@ impl App {
         Some(monitor.size)
     }
 
-    /// Puts the wallpaper of the display that is chosen on the stage.
+    /// Puts the wallpaper of the display that is chosen on the stage, or in the Editor the
+    /// wallpaper that is open.
     fn restage(&mut self) {
+        if self.screen == Screen::Editor {
+            return self.restage_editor();
+        }
         let path = match self.chosen() {
             Some(Shown::Entry(index)) => self.entries[*index].folder.clone(),
             Some(Shown::Other(path)) => path.clone(),
@@ -284,9 +296,39 @@ impl App {
         }
     }
 
+    /// The settings that the run draws from while the window is open: the draft. While the
+    /// Editor has a wallpaper open, the display that is chosen draws its working folder.
+    fn live(&self) -> String {
+        let text = self.draft.text();
+        let session = self.editor.session.as_ref();
+        let Some(session) = session.filter(|_| self.screen == Screen::Editor) else {
+            return text;
+        };
+        let Ok(mut live) = Draft::parse(&text) else {
+            return text;
+        };
+        live.show(&session.work().to_string_lossy(), self.target.as_deref());
+        live.text()
+    }
+
+    /// Shows another screen. The desktop draws the working folder of the Editor only while
+    /// the Editor shows.
+    fn go(&mut self, screen: Screen) {
+        let editing = |screen| screen == Screen::Editor && self.editor.session.is_some();
+        let live = editing(self.screen) || editing(screen);
+        self.screen = screen;
+        if live {
+            self.apply();
+        }
+    }
+
     /// Sends the draft to the run, and brings the pictures of the window up to it.
     fn apply(&mut self) {
         self.apply_at = None;
+        let flushed = self.editor.session.as_mut().map(|session| session.flush());
+        if let Some(Err(error)) = flushed {
+            self.note = Some(error);
+        }
         self.refresh();
         self.restage();
         let Some(file) = self.file.as_deref().filter(|_| self.locked.is_none()) else {
@@ -294,7 +336,7 @@ impl App {
         };
         let draft = draft_path(file);
         let written = file.parent().map_or(Ok(()), std::fs::create_dir_all);
-        match written.and_then(|()| std::fs::write(&draft, self.draft.text())) {
+        match written.and_then(|()| std::fs::write(&draft, self.live())) {
             Ok(()) => {
                 self.link.send(Command::Reload { file: Some(draft) });
                 self.sent = true;
@@ -307,9 +349,14 @@ impl App {
     fn nav(&mut self, ui: &mut Ui, look: &Look) {
         ui.spacing_mut().item_spacing.x = 26.0;
         widgets::wide(ui, look, "kabe", 15.0, 0.2, 200.0);
-        for (label, screen) in [("Library", Screen::Library), ("Settings", Screen::Settings)] {
+        let screens = [
+            ("Library", Screen::Library),
+            ("Editor", Screen::Editor),
+            ("Settings", Screen::Settings),
+        ];
+        for (label, screen) in screens {
             if widgets::tab(ui, look, label, self.screen == screen, 14.0, false).clicked() {
-                self.screen = screen;
+                self.go(screen);
             }
         }
     }
@@ -527,6 +574,8 @@ impl App {
         if std::mem::replace(&mut self.done, true) {
             return;
         }
+        // The changes of the Editor that are not saved stay in the working folder.
+        self.close_session();
         let write = keep && self.locked.is_none() && self.draft.text() != self.saved;
         if write {
             if let Err(error) = self.write() {
@@ -569,6 +618,9 @@ impl App {
             pos2(rect.right() - 26.0, rect.bottom()),
         );
         let ctx = ui.ctx().clone();
+        if self.screen == Screen::Editor {
+            return self.editor_foot(ui, look, inner);
+        }
         // The place where Wallpaper Engine has "Open Wallpaper".
         let mut inner = inner;
         if self.screen == Screen::Library {
@@ -627,6 +679,10 @@ impl eframe::App for App {
                 // The live picture.
                 ctx.request_repaint_after(FRAME);
             }
+            Screen::Editor => {
+                self.editor_screen(ui, &look, body);
+                ctx.request_repaint_after(FRAME);
+            }
             Screen::Settings => self.settings_screen(ui, &look, body),
         }
         self.footer(ui, &look, foot);
@@ -656,6 +712,20 @@ impl eframe::App for App {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         self.test.feed(ctx, raw_input);
     }
+}
+
+/// Opens a folder in the file manager of the system, or a file in the program for it. A
+/// folder that is not there yet is made first.
+fn open(path: &Path) {
+    if path.extension().is_none() {
+        let _ = std::fs::create_dir_all(path);
+    }
+    let program = if cfg!(windows) {
+        "explorer"
+    } else {
+        "xdg-open"
+    };
+    let _ = std::process::Command::new(program).arg(path).spawn();
 }
 
 /// A region of the window with its own layout.

@@ -157,7 +157,7 @@ impl Draft {
 }
 
 /// Puts a value into a table. A value that is there keeps its place and its comment.
-fn put(table: &mut dyn TableLike, key: &str, mut value: toml_edit::Value) {
+pub fn put(table: &mut dyn TableLike, key: &str, mut value: toml_edit::Value) {
     if let Some(old) = table.get_mut(key).and_then(Item::as_value_mut) {
         *value.decor_mut() = old.decor().clone();
         *old = value;

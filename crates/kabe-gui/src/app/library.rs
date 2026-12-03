@@ -1,7 +1,11 @@
 //! The Library screen: the live picture, the drawer of stills, and the values of the
 //! wallpaper that the chosen display draws.
 
-use eframe::egui::{self, Align, Color32, Layout, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
+use std::collections::BTreeMap;
+
+use eframe::egui::{
+    self, Align, Color32, Layout, Rect, Sense, Stroke, TextureId, Ui, Vec2, pos2, vec2,
+};
 use kabe::manifest::Value;
 use kabe::pause::OnBattery;
 use kabe::render::Area;
@@ -57,6 +61,20 @@ fn label_of(name: &str) -> String {
         .next()
         .map(|letter| letter.to_uppercase().to_string());
     first.unwrap_or_default() + letters.as_str()
+}
+
+/// The values of a wallpaper in the order of the window: the numbers and the switches first,
+/// then the colours with the palette in its order.
+pub(super) fn ordered(define: &BTreeMap<String, Value>) -> Vec<(String, Value)> {
+    let pairs = define.iter().map(|(name, value)| (name.clone(), *value));
+    let mut values: Vec<(String, Value)> = pairs.collect();
+    values.sort_by_key(|(name, value)| {
+        let palette = ["background", "foreground", "accent"];
+        let place = palette.iter().position(|colour| colour == name);
+        let colour = matches!(value, Value::Colour(_));
+        (colour, place.unwrap_or(palette.len()))
+    });
+    values
 }
 
 /// Why a monitor of a run with these settings draws nothing: the pause rules that are on.
@@ -286,8 +304,9 @@ impl App {
         names.collect::<Vec<_>>().join(", ")
     }
 
-    /// One tile of the drawer. A click shows its wallpaper on the display that is chosen.
-    fn tile(&mut self, ui: &mut Ui, look: &Look, index: usize, budget: &mut bool) {
+    /// The still of the wallpaper at this place of the list. It is drawn when it is not
+    /// there or is an old one, and `budget` allows it: one frame draws one still at most.
+    pub(super) fn still(&mut self, ui: &Ui, index: usize, budget: &mut bool) -> Option<TextureId> {
         let entry = &self.entries[index];
         let size = pixels(ui, TILE);
         let key = self.view.keys[index] ^ (u64::from(size[0]) << 32) ^ u64::from(size[1]);
@@ -301,8 +320,15 @@ impl App {
             }
             ui.ctx().request_repaint();
         }
+        self.stills.get(&entry.name).map(|picture| picture.id())
+    }
+
+    /// One tile of the drawer. A click shows its wallpaper on the display that is chosen.
+    fn tile(&mut self, ui: &mut Ui, look: &Look, index: usize, budget: &mut bool) {
+        let picture = self.still(ui, index, budget);
+        let entry = &self.entries[index];
         let tile = Tile {
-            picture: self.stills.get(&entry.name).map(|picture| picture.id()),
+            picture,
             title: &entry.title,
             mark: &self.mark(index),
             chosen: self.chosen() == Some(&Shown::Entry(index)),
@@ -374,16 +400,8 @@ impl App {
             }
         }
         ui.add_space(16.0);
-        // The numbers and the switches first, then the colours with the palette in its order.
-        let mut values: Vec<(&String, &Value)> = manifest.define.iter().collect();
-        values.sort_by_key(|(name, value)| {
-            let palette = ["background", "foreground", "accent"];
-            let place = palette.iter().position(|colour| colour == name);
-            let colour = matches!(value, Value::Colour(_));
-            (colour, place.unwrap_or(palette.len()))
-        });
-        for (name, value) in values {
-            self.value_row(ui, look, &entry.name, name, *value);
+        for (name, value) in ordered(&manifest.define) {
+            self.value_row(ui, look, &entry.name, &name, value);
         }
         let own = self.draft.settings().values.own.contains_key(&entry.name);
         if own {
@@ -392,6 +410,10 @@ impl App {
                 self.draft.clear_values(&entry.name);
                 self.changed();
             }
+        }
+        ui.add_space(14.0);
+        if widgets::button(ui, look, "Edit", false, 0.0).clicked() {
+            self.edit_entry(index);
         }
     }
 

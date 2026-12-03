@@ -172,6 +172,16 @@ pub fn button(ui: &mut Ui, look: &Look, text: &str, primary: bool, width: f32) -
     let size = vec2((galley.size().x + 32.0).max(width), BUTTON);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), text));
+    let at = rect.center() - galley.size() / 2.0;
+    // A button that cannot act now is a thin line and dim text.
+    if !ui.is_enabled() {
+        let frame = Stroke::new(1.0, look.hair);
+        ui.painter()
+            .rect_stroke(rect, 8.0, frame, StrokeKind::Inside);
+        ui.painter()
+            .galley_with_override_text_color(at, galley, look.dim);
+        return response;
+    }
     let fill = match (primary, response.hovered()) {
         (true, false) => look.fg,
         (true, true) => mix(look.fg, look.bg, 0.12),
@@ -184,10 +194,96 @@ pub fn button(ui: &mut Ui, look: &Look, text: &str, primary: bool, width: f32) -
         ui.painter()
             .rect_stroke(rect, 8.0, frame, StrokeKind::Inside);
     }
-    let at = rect.center() - galley.size() / 2.0;
     ui.painter().galley(at, galley, color);
     focus(ui, look, &response, rect, 8.0);
     response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// A small button inside a panel: a thin line, 24 pixels high.
+pub fn small(ui: &mut Ui, look: &Look, text: &str) -> Response {
+    let galley = line(ui, text, plain(12.5), look.fg);
+    let size = vec2(galley.size().x + 18.0, 24.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), text));
+    let fill = if response.hovered() {
+        look.hover
+    } else {
+        look.bg
+    };
+    ui.painter().rect_filled(rect, 6.0, fill);
+    let frame = Stroke::new(1.0, look.hair);
+    ui.painter()
+        .rect_stroke(rect, 6.0, frame, StrokeKind::Inside);
+    let at = rect.center() - galley.size() / 2.0;
+    ui.painter().galley(at, galley, look.fg);
+    focus(ui, look, &response, rect, 6.0);
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// A small button with a cross: it takes away what stands beside it. `label` says what.
+pub fn cross(ui: &mut Ui, look: &Look, label: &str) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), label));
+    if response.hovered() {
+        ui.painter().rect_filled(rect, 6.0, look.hover);
+    }
+    let color = if response.hovered() {
+        look.fg
+    } else {
+        look.dim
+    };
+    let (stroke, arm) = (Stroke::new(1.4, color), 4.0);
+    let centre = rect.center();
+    for turn in [1.0, -1.0] {
+        let ends = [
+            centre + vec2(-arm, -arm * turn),
+            centre + vec2(arm, arm * turn),
+        ];
+        ui.painter().line_segment(ends, stroke);
+    }
+    focus(ui, look, &response, rect, 6.0);
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// The mark of a kind of layer, in a square of 14 pixels at `at`.
+pub fn mark(ui: &Ui, at: egui::Pos2, kind: Mark, color: Color32) {
+    let stroke = Stroke::new(1.4, color);
+    let point = |x: f32, y: f32| at + vec2(x, y);
+    let painter = ui.painter();
+    match kind {
+        Mark::Text => {
+            painter.line_segment([point(3.0, 3.5), point(11.0, 3.5)], stroke);
+            painter.line_segment([point(7.0, 3.5), point(7.0, 11.0)], stroke);
+        }
+        Mark::Picture => {
+            let frame = Rect::from_min_max(point(2.0, 3.0), point(12.0, 11.0));
+            painter.rect_stroke(frame, 1.5, stroke, StrokeKind::Inside);
+            let hills = [(3.5, 9.0), (5.5, 7.0), (7.5, 9.0), (9.0, 7.8), (10.5, 9.0)];
+            let hills = hills.map(|(x, y)| point(x, y)).to_vec();
+            painter.add(egui::Shape::line(hills, stroke));
+        }
+        Mark::Shader => {
+            let wave = (0..=20).map(|step| {
+                let part = step as f32 / 20.0;
+                point(
+                    1.5 + 11.0 * part,
+                    7.0 - 3.5 * (part * std::f32::consts::TAU).sin(),
+                )
+            });
+            painter.add(egui::Shape::line(wave.collect(), stroke));
+        }
+    }
+}
+
+/// The kinds of layer that have a mark.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mark {
+    /// A line of text.
+    Text,
+    /// A picture.
+    Picture,
+    /// The shader.
+    Shader,
 }
 
 /// Words that act as a button, with no frame.
@@ -313,6 +409,23 @@ pub fn switch(ui: &mut Ui, look: &Look, on: &mut bool, label: &str) -> Response 
         .circle_filled(pos2(x, rect.center().y), 9.0, knob);
     focus(ui, look, &response, rect, 12.0);
     response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// The still of a wallpaper in `rect`, or the ground of a panel while it is not drawn yet.
+pub fn still(ui: &Ui, look: &Look, rect: Rect, picture: Option<TextureId>) {
+    match picture {
+        Some(id) => {
+            let all = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+            let shape = RectShape::filled(rect, 6.0, Color32::WHITE).with_texture(id, all);
+            ui.painter().add(shape);
+        }
+        None => {
+            ui.painter().rect_filled(rect, 6.0, look.lift);
+        }
+    }
+    let frame = Stroke::new(1.0, look.hair);
+    ui.painter()
+        .rect_stroke(rect, 6.0, frame, StrokeKind::Inside);
 }
 
 /// One wallpaper in the grid of the library.
