@@ -1,6 +1,8 @@
 //! Core shader host for kabe.
 
 pub mod command;
+#[cfg(windows)]
+pub mod icon;
 pub mod library;
 pub mod lyrics;
 pub mod manifest;

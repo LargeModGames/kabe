@@ -43,6 +43,8 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_title("kabe")
             .with_app_id("kabe")
+            // No picture from eframe: on Windows the window takes the icon of the program.
+            .with_icon(egui::IconData::default())
             .with_inner_size(size)
             .with_min_inner_size([960.0, 600.0]),
         wgpu_options: egui_wgpu::WgpuConfiguration {
@@ -54,8 +56,22 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "kabe",
         options,
-        Box::new(|cc| Ok(Box::new(app::App::new(cc, package())?))),
+        Box::new(|cc| {
+            #[cfg(windows)]
+            show_icon(cc);
+            Ok(Box::new(app::App::new(cc, package())?))
+        }),
     )
+}
+
+/// Gives the window the icon of the program, which has a picture for each size. eframe would
+/// scale one picture for all of them.
+#[cfg(windows)]
+fn show_icon(cc: &eframe::CreationContext<'_>) {
+    use wgpu::rwh::{HasWindowHandle, RawWindowHandle};
+    if let Ok(RawWindowHandle::Win32(window)) = cc.window_handle().map(|handle| handle.as_raw()) {
+        kabe::icon::show(window.hwnd);
+    }
 }
 
 /// The package that the window opens at its start: `kabe-gui FILE.kabe`, as a double click

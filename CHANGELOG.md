@@ -84,6 +84,8 @@
   then.
 - The switch "Open .kabe files with kabe" in the Settings of `kabe-gui` makes a double
   click on a package open it.
+- The two programs and the window of `kabe-gui` have the kabe icon: 壁 on a tile of dark
+  glass. Its files are in `assets/icon`.
 
 ### Changed
 
