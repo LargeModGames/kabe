@@ -284,13 +284,15 @@ before, and `./survey-massif` is always a path.
 
 ### The wallpapers of the repository
 
-The folder [wallpapers](wallpapers) has ten wallpapers. Nine are kabe's own: four series
-of two, and one instrument with a clock:
+The folder [wallpapers](wallpapers) has thirteen wallpapers. Twelve are kabe's own: four
+series of two, one of them also in Gruvbox colours, one instrument with a clock, and two
+scenes:
 
 | Folder | Wallpaper |
 | --- | --- |
 | `survey-upland` | Survey Sheet: Upland. A contour map of gentle land with a lake and one stream. |
 | `survey-massif` | Survey Sheet: Massif. A mountain range in hachures, with a tarn and its outflow. |
+| `survey-massif-gruvbox` | Survey Sheet: Massif in Gruvbox colours. |
 | `window-panes` | Window Light: Six Panes. The sun patch of a window on a bare wall. |
 | `window-leaves` | Window Light: Leaf Light. The same patch with the light of a tree in it. |
 | `fields-drift` | Colour Fields: Drift. Soft folds of light that drape across one side. |
@@ -298,16 +300,19 @@ of two, and one instrument with a clock:
 | `event-barrel` | Event Display: Barrel. A particle detector in cross-section with one event. |
 | `event-chamber` | Event Display: Bubble Chamber. Curved tracks and spirals on faint beam lines. |
 | `hud-core` | Head-Up Display: Core. Rings around a clock: the seconds, the minute, the hour and the playing track. |
+| `vesper` | Vesper: Iridescent Forms. A ribbon of iridescent metal that turns towards the pointer. |
+| `midnight-aurora` | Midnight Aurora. Northern light over dark ridges, with the playing track and its lyrics. |
 
 ```
 kabe run survey-upland
 ```
 
-Each of these takes all its colours from three values of its `wallpaper.toml`:
-`background` (the ground of the picture), `foreground` and `accent` (its lines and its
-light). Change them to the colours of your theme: the table `[values]` of the settings
-file sets them for all nine at once. Each one moves slowly and repeats within the hour,
-so it shows no jump when the clock of the shader starts again.
+Each of these takes its colours from three values of its `wallpaper.toml`: `background`
+(the ground of the picture), `foreground` and `accent` (its lines and its light).
+`vesper` has two more lights, `rose` and `gold`. Change them to the colours of your
+theme: the table `[values]` of the settings file sets them for all of them at once. Each
+one repeats within the hour, so it shows no jump when the clock of the shader starts
+again.
 
 The value `speed` in the `[define]` table says how fast a wallpaper moves. At 1, the
 slowest, its slowest motion (the light, the sun patch, the turn of the detector) takes
@@ -315,12 +320,13 @@ one hour. At 6, the value that the wallpapers come with, it takes ten minutes.
 Everything in the picture gets faster with it, and above about 6 some of the pictures
 are no longer calm. Each motion is rounded to a whole number of turns in the hour, so
 the picture repeats within the hour at each speed. A value below 1 counts as 1. A change
-needs a new `kabe run`, `kabe set` or `kabe reload`.
+needs a new `kabe run`, `kabe set` or `kabe reload`. `vesper` and `midnight-aurora` move
+faster: at 6 their loop takes two minutes and one minute.
 
 `hud-core` shows the time, the date and the playing track with text lines (see "Text over
 the picture"), and its rings follow the clock of the system.
 
-The tenth is [wallpapers/star-nest](wallpapers/star-nest): "Star Nest" by Pablo Roman
+The thirteenth is [wallpapers/star-nest](wallpapers/star-nest): "Star Nest" by Pablo Roman
 Andrioli.
 
 ### A still picture
