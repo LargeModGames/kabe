@@ -94,6 +94,9 @@
   that kabe makes itself, so it shows what the wallpaper does with sound.
 - The waveform that a shader reads starts where the sound rises through zero, so a drawn
   wave stands still, and it fills the range at any volume.
+- Three wallpapers that draw the sound the computer plays, the series "Sound":
+  `sound-skyline` and `sound-spindle` (the spectrum as bars) and `sound-scope` (the
+  waveform as the trace of an oscilloscope).
 
 ### Changed
 

@@ -207,6 +207,11 @@ mod tests {
                 continue;
             }
             let mut wallpaper = Wallpaper::load(path.clone(), &Values::default()).unwrap();
+            // A wallpaper that only the sound moves has no clock, and so no speed.
+            let has_speed = wallpaper.defines.iter().any(|(name, _)| name == "speed");
+            if wallpaper.audio && !has_speed {
+                continue;
+            }
             // The speed of the manifest, then one that is not a whole number.
             for speed in [None, Some("2.3")] {
                 if let Some(speed) = speed {

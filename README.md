@@ -306,9 +306,9 @@ before, and `./survey-massif` is always a path.
 
 ### The wallpapers of the repository
 
-The folder [wallpapers](wallpapers) has thirteen wallpapers. Twelve are kabe's own: four
-series of two, one of them also in Gruvbox colours, one instrument with a clock, and two
-scenes:
+The folder [wallpapers](wallpapers) has sixteen wallpapers. Fifteen are kabe's own: four
+series of two, one of them also in Gruvbox colours, one instrument with a clock, two
+scenes, and three that draw the sound the computer plays:
 
 | Folder | Wallpaper |
 | --- | --- |
@@ -324,6 +324,9 @@ scenes:
 | `hud-core` | Head-Up Display: Core. Rings around a clock: the seconds, the minute, the hour and the playing track. |
 | `vesper` | Vesper: Iridescent Forms. A ribbon of iridescent metal that turns towards the pointer. |
 | `midnight-aurora` | Midnight Aurora. Northern light over dark ridges, with the playing track and its lyrics. |
+| `sound-skyline` | Sound: Skyline. The spectrum as a row of bars that stand on the lower edge. |
+| `sound-spindle` | Sound: Spindle. The spectrum as round bars around the middle line, with the bass in the middle. |
+| `sound-scope` | Sound: Scope. The waveform as the glowing trace of an oscilloscope. |
 
 ```
 kabe run survey-upland
@@ -348,7 +351,11 @@ faster: at 6 their loop takes two minutes and one minute.
 `hud-core` shows the time, the date and the playing track with text lines (see "Text over
 the picture"), and its rings follow the clock of the system.
 
-The thirteenth is [wallpapers/star-nest](wallpapers/star-nest): "Star Nest" by Pablo Roman
+The three `sound-` wallpapers follow the sound the computer plays (see "Sound"), and
+nothing else moves them, so they have no `speed`. With no sound they rest: the bars lie
+flat, and the trace is a faint level line.
+
+The sixteenth is [wallpapers/star-nest](wallpapers/star-nest): "Star Nest" by Pablo Roman
 Andrioli.
 
 ### A still picture
