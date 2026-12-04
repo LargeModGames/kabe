@@ -4,6 +4,8 @@
 
 // A full swing of the wave, as a part of the height of the picture.
 const REACH: f32 = 0.33;
+// The value of the waveform row that stands for no sound: the byte 128.
+const ZERO: f32 = 128.0 / 255.0;
 
 // The halo follows the waveform with all but its slow swing taken away: a mean of the
 // thirteen samples around u, with the most weight in the middle. The taps are one sample
@@ -17,7 +19,7 @@ fn swing(u: f32) -> f32 {
         let aside = vec2<f32>(f32(i) * texel, 0.0);
         sum += weight * textureSampleLevel(kabe_audio_texture, kabe_audio_sampler, at + aside, 0.0).r;
     }
-    return 2.0 * sum / 7.0 - 1.0;
+    return 2.0 * (sum / 7.0 - ZERO);
 }
 
 // The trace between four samples, a part f of the way from the second to the third: a
@@ -70,7 +72,7 @@ fn beam(p: vec2<f32>, width: f32, centre: f32, reach: f32, lw: f32, soft: f32) -
     }
     var even: array<f32, 6>;
     for (var i = 0; i < 6; i++) {
-        even[i] = 2.0 * (0.25 * raw[i] + 0.5 * raw[i + 1] + 0.25 * raw[i + 2]) - 1.0;
+        even[i] = 2.0 * (0.25 * raw[i] + 0.5 * raw[i + 1] + 0.25 * raw[i + 2] - ZERO);
     }
     // The height of the trace in this column and in the columns beside it.
     let step = 512.0 / width;
@@ -109,15 +111,16 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
     let soft = 1.25 * max(pow(unit / 720.0, 0.8), 0.3);
     let light = beam(p, size.x, 0.5 * size.y, REACH * unit, lw, soft);
 
-    // The middle line: a row of dots, with no dot where the trace lies on it.
-    let gap = max(0.02 * unit, 10.0);
-    let to_dot = length(vec2<f32>((fract(p.x / gap) - 0.5) * gap, p.y - 0.5 * size.y));
-    let dots = 0.4 * inside(to_dot - gap / 14.0) * (1.0 - light.x);
-
     // With no sound the glow is off and the line is faint, like the bars at rest.
     let on = smoothstep(0.0, 0.25, kabe.audio_att.w);
     let line = light.x * mix(mix(0.4, 0.13, dark), 1.0, on);
     let glow = light.y * on;
+
+    // The middle line: a row of dots, with no dot where the trace lies on it. At rest
+    // the trace is the middle line, so the dots come with the sound.
+    let gap = max(0.02 * unit, 10.0);
+    let to_dot = length(vec2<f32>((fract(p.x / gap) - 0.5) * gap, p.y - 0.5 * size.y));
+    let dots = 0.4 * on * inside(to_dot - gap / 14.0) * (1.0 - light.x);
 
     // On a dark ground the beam mixes as light (in linear values), so it glows. On a light
     // ground it mixes as paint (in display values), so the colour stays clean.
