@@ -5,6 +5,7 @@ use std::num::NonZeroU32;
 use std::path::Path;
 
 use eframe::egui::{self, Align, Align2, Color32, Layout, Rect, Sense, Stroke, Ui, pos2, vec2};
+use kabe::aa::Aa;
 use kabe::manifest::Value;
 use kabe::pause::OnBattery;
 
@@ -56,6 +57,44 @@ const PRESETS: [(&str, [[u8; 3]; 3]); 7] = [
         [[0xf4, 0xef, 0xe6], [0x2b, 0x2a, 0x33], [0xc0, 0x53, 0x3a]],
     ),
 ];
+
+/// The anti-aliasing methods: the method, its name in the window and what it does.
+const METHODS: [(Aa, &str, &str); 5] = [
+    (
+        Aa::Off,
+        "Off",
+        "No smoothing: the edges of the shader stay as it draws them.",
+    ),
+    (
+        Aa::Fxaa,
+        "FXAA",
+        "One quick pass that softens the edges. Fine lines can still shimmer.",
+    ),
+    (
+        Aa::Smaa,
+        "SMAA",
+        "Three quick passes that follow the shapes of the edges. Fine lines can still shimmer.",
+    ),
+    (
+        Aa::Ssaa,
+        "SSAA",
+        "The shader draws four points in each pixel: the smoothest picture, four times the work.",
+    ),
+    (
+        Aa::Taa,
+        "TAA",
+        "The shader draws a moving point in each pixel, and the frames are blended: smooth at \
+         little cost, with a short trail behind fast motion.",
+    ),
+];
+
+/// The name of `aa` in the window.
+fn method(aa: Aa) -> &'static str {
+    METHODS
+        .iter()
+        .find(|(each, _, _)| *each == aa)
+        .map_or("Off", |(_, name, _)| name)
+}
 
 /// The frame limit of a run that has none in its settings.
 const DEFAULT_FPS: &str = "60";
@@ -181,6 +220,7 @@ impl App {
         let (fps, scale) = (settings.fps, settings.scale);
         let covered = settings.pause_covered.unwrap_or(true);
         let battery = settings.on_battery.unwrap_or(OnBattery::Pause);
+        let aa = settings.aa.unwrap_or_default();
 
         let run = self
             .link
@@ -223,6 +263,21 @@ impl App {
                 );
             }
         });
+        row(ui, look, false, "Anti-aliasing", |ui| {
+            let names = METHODS.map(|(_, name, _)| name);
+            let on = METHODS.iter().position(|(each, _, _)| *each == aa);
+            if let Some(choice) = widgets::segments(ui, look, "aa", &names, on, vec2(0.0, FIELD)) {
+                // Off is the default, so it needs no key.
+                let chosen = METHODS[choice].0;
+                self.draft
+                    .set_aa(None, (chosen != Aa::Off).then_some(chosen));
+                self.changed();
+            }
+        });
+        if let Some((_, _, what)) = METHODS.iter().find(|(each, _, _)| *each == aa) {
+            note(ui, look, what);
+            ui.add_space(8.0);
+        }
         row(
             ui,
             look,
@@ -361,7 +416,13 @@ impl App {
             return;
         }
         let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
-        let titles = ["Monitor", "Size", "Wallpaper", "Frame limit"];
+        let titles = [
+            "Monitor",
+            "Size",
+            "Wallpaper",
+            "Frame limit",
+            "Anti-aliasing",
+        ];
         for (title, left) in titles.into_iter().zip(CELLS) {
             let at = pos2(head.left() + left, head.center().y);
             ui.painter()
@@ -369,6 +430,7 @@ impl App {
         }
         let run_fps = self.draft.settings().fps;
         let run_fps = run_fps.map_or(DEFAULT_FPS.to_string(), |fps| fps.to_string());
+        let run_aa = self.draft.settings().aa.unwrap_or_default();
         for place in 0..self.view.monitors.len() {
             let name = self.view.monitors[place].clone();
             let size = self.link.state.as_ref().and_then(|state| {
@@ -388,6 +450,7 @@ impl App {
                 .iter()
                 .find(|(key, _)| key.eq_ignore_ascii_case(&name));
             let own_fps = table.and_then(|(_, table)| table.fps);
+            let own_aa = table.and_then(|(_, table)| table.aa);
             let own_wallpaper = table.is_some_and(|(_, table)| table.shader.is_some());
 
             let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
@@ -413,6 +476,10 @@ impl App {
                 let id = format!("fps.{name}");
                 if let Some(new) = self.count_field(ui, look, &id, own_fps, &run_fps) {
                     self.draft.set_fps(Some(&name), new);
+                    self.changed();
+                }
+                if let Some(new) = aa_menu(ui, look, &name, own_aa, run_aa) {
+                    self.draft.set_aa(Some(&name), new);
                     self.changed();
                 }
                 if !own_wallpaper {
@@ -463,4 +530,39 @@ impl App {
             });
         }
     }
+}
+
+/// The menu of the anti-aliasing method of one monitor. `None` follows the run, whose method
+/// is `run`. The result is the choice that was made.
+fn aa_menu(
+    ui: &mut Ui,
+    look: &Look,
+    monitor: &str,
+    own: Option<Aa>,
+    run: Aa,
+) -> Option<Option<Aa>> {
+    let mut chosen = own;
+    ui.scope(|ui| {
+        // This menu is a button, so it has the line of one.
+        let widgets = &mut ui.visuals_mut().widgets;
+        for state in [
+            &mut widgets.inactive,
+            &mut widgets.hovered,
+            &mut widgets.open,
+        ] {
+            state.bg_stroke = Stroke::new(1.0, look.fg);
+            state.corner_radius = 8.into();
+        }
+        ui.spacing_mut().interact_size.y = FIELD;
+        let follow = format!("As the run ({})", method(run));
+        let shown = own.map_or(follow.clone(), |aa| method(aa).to_string());
+        let menu = egui::ComboBox::from_id_salt(("aa", monitor)).selected_text(shown);
+        menu.show_ui(ui, |ui| {
+            ui.selectable_value(&mut chosen, None, follow);
+            for (aa, name, _) in METHODS {
+                ui.selectable_value(&mut chosen, Some(aa), name);
+            }
+        });
+    });
+    (chosen != own).then_some(chosen)
 }

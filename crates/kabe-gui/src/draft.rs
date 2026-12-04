@@ -2,6 +2,7 @@
 
 use std::num::NonZeroU32;
 
+use kabe::aa::Aa;
 use kabe::manifest::Value;
 use kabe::pause::OnBattery;
 use kabe::settings::{self, Settings};
@@ -129,6 +130,23 @@ impl Draft {
             match fps {
                 Some(fps) => put(table, "fps", i64::from(fps.get()).into()),
                 None => drop(table.remove("fps")),
+            }
+        }
+        self.changed();
+    }
+
+    /// Sets the anti-aliasing method of `monitor`, or with `None` of the run. No method takes
+    /// the key away: the monitor follows the run, and the run has none.
+    pub fn set_aa(&mut self, monitor: Option<&str>, aa: Option<Aa>) {
+        let root = self.doc.as_table_mut();
+        let table = match monitor {
+            Some(monitor) => sub(root, "monitor", monitor),
+            None => Some(root as &mut dyn TableLike),
+        };
+        if let Some(table) = table {
+            match aa {
+                Some(aa) => put(table, "aa", aa.name().into()),
+                None => drop(table.remove("aa")),
             }
         }
         self.changed();
@@ -346,6 +364,8 @@ accent = \"#7aa2f7\"
         draft.set_scale(fps(75));
         draft.set_covered(false);
         draft.set_battery(OnBattery::Limit(fps(30).unwrap()));
+        draft.set_aa(None, Some(Aa::Smaa));
+        draft.set_aa(Some("DISPLAY2"), Some(Aa::Taa));
         let text = draft.text();
         assert!(
             text.starts_with(
@@ -358,6 +378,8 @@ accent = \"#7aa2f7\"
             "{text}"
         );
         let settings = draft.settings();
+        assert_eq!(settings.aa, Some(Aa::Smaa));
+        assert_eq!(settings.monitors["DISPLAY2"].aa, Some(Aa::Taa));
         assert_eq!(settings.fps, fps(144));
         assert_eq!(settings.monitors["DISPLAY2"].fps, None);
         assert_eq!(settings.pause_covered, Some(false));
@@ -368,7 +390,10 @@ accent = \"#7aa2f7\"
         draft.set_battery(OnBattery::Pause);
         draft.set_scale(None);
         draft.set_fps(None, None);
+        draft.set_aa(None, None);
+        draft.set_aa(Some("DISPLAY2"), None);
         assert_eq!((draft.settings().scale, draft.settings().fps), (None, None));
+        assert_eq!(draft.settings().aa, None);
         draft.follow_main("DISPLAY2");
         let text = draft.text();
         assert!(
