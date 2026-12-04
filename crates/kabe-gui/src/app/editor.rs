@@ -59,6 +59,9 @@ pub(super) struct Editor {
     /// The layer that the pointer drags, and how far the pointer is from the position of
     /// the layer, in percent of the picture.
     drag: Option<(Layer, Vec2)>,
+    /// The layer whose corner the pointer drags: its size and the distance of the pointer
+    /// from the middle of its frame when the drag started, and that middle.
+    resize: Option<(Layer, f32, f32, egui::Pos2)>,
     /// When the working folder is looked at next.
     watch_at: Instant,
     /// The file dialog for a package while it is open, and if it is the one of Export.
@@ -78,6 +81,7 @@ impl Editor {
             new_value: (String::new(), 0),
             chosen: Layer::Shader,
             drag: None,
+            resize: None,
             watch_at: Instant::now(),
             dialog: None,
             fonts: Vec::new(),
@@ -164,6 +168,7 @@ impl App {
                 }
                 self.editor.chosen = Layer::Shader;
                 self.editor.drag = None;
+                self.editor.resize = None;
                 self.screen = Screen::Editor;
                 self.note = None;
                 self.apply();
@@ -456,11 +461,42 @@ impl App {
             layers.find(|layer| place(*layer).is_some_and(|found| found.contains(pointer)))
         };
         let percent = |pointer: egui::Pos2| (pointer - free.min) / free.size() * 100.0;
+        let frame = place(self.editor.chosen).map(|found| found.expand2(vec2(6.0, 1.0)));
+        // The corner of the frame of the chosen layer under the pointer: it resizes the layer.
+        let corner = |pointer: egui::Pos2| {
+            let frame = frame?;
+            let corners = [
+                frame.left_top(),
+                frame.right_top(),
+                frame.left_bottom(),
+                frame.right_bottom(),
+            ];
+            corners
+                .into_iter()
+                .find(|corner| corner.distance(pointer) <= 7.0)
+        };
 
         // A drag starts where the button went down. A click has no such place any more.
         let pressed = ui.input(|input| input.pointer.press_origin());
         let pressed = pressed.or(response.interact_pointer_pos());
-        if let Some(origin) = pressed.filter(|_| response.drag_started() || response.clicked()) {
+        let grabbed = pressed
+            .filter(|_| response.drag_started())
+            .and_then(|origin| {
+                let middle = frame?.center();
+                corner(origin)?;
+                let size = self.size_of(self.editor.chosen)?;
+                Some((
+                    self.editor.chosen,
+                    size,
+                    origin.distance(middle).max(1.0),
+                    middle,
+                ))
+            });
+        if grabbed.is_some() {
+            self.editor.resize = grabbed;
+        } else if let Some(origin) =
+            pressed.filter(|_| response.drag_started() || response.clicked())
+        {
             let layer = under(origin);
             self.editor.chosen = layer.unwrap_or(Layer::Shader);
             let at = layer.and_then(|layer| self.position(layer));
@@ -482,8 +518,26 @@ impl App {
                 self.edit(|session| session.place(layer, at.x.into(), at.y.into()));
             }
         }
+        if let Some(((layer, size, from, middle), pointer)) = self.editor.resize.zip(pointer) {
+            let new = (size * pointer.distance(middle) / from).clamp(0.5, 100.0);
+            let new = (new * 10.0).round() / 10.0;
+            if self.size_of(layer) != Some(new) {
+                self.edit(|session| session.set(layer, "size", edit::number(new.into())));
+            }
+        }
+        let hover = response.hover_pos().and_then(corner);
+        if let Some(at) = hover.filter(|_| self.editor.drag.is_none()) {
+            let falling =
+                frame.is_some_and(|frame| (at.x < frame.center().x) == (at.y < frame.center().y));
+            ui.ctx().set_cursor_icon(if falling {
+                egui::CursorIcon::ResizeNwSe
+            } else {
+                egui::CursorIcon::ResizeNeSw
+            });
+        }
         if response.drag_stopped() {
             self.editor.drag = None;
+            self.editor.resize = None;
         }
         self.nudge(ui);
 
@@ -536,6 +590,16 @@ impl App {
                 let picture = manifest.picture.get(index);
                 picture.map(|picture| vec2(picture.x, picture.y))
             }
+            Layer::Shader => None,
+        }
+    }
+
+    /// The size of a text line or a picture, in percent.
+    fn size_of(&self, layer: Layer) -> Option<f32> {
+        let manifest = self.editor.session.as_ref()?.manifest();
+        match layer {
+            Layer::Text(index) => manifest.text.get(index).map(|text| text.size),
+            Layer::Picture(index) => manifest.picture.get(index).map(|picture| picture.size),
             Layer::Shader => None,
         }
     }
