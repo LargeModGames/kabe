@@ -474,6 +474,7 @@ impl App {
         {
             self.editor.session = None;
         }
+        self.stills.forget(&name);
         let works = self.works();
         if let Err(error) = catalog::delete(&user, works.as_deref(), &name) {
             self.note = Some(error);

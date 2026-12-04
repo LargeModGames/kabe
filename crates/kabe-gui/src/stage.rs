@@ -1,6 +1,7 @@
 //! The pictures of the window: the live picture of one wallpaper, and the stills of the library.
 
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::mpsc;
@@ -251,16 +252,61 @@ struct Still {
     picture: Result<TextureHandle, String>,
 }
 
-type Drawing = (
-    String,
-    u64,
-    [u32; 2],
-    mpsc::Receiver<Result<Renderer, String>>,
-);
+/// What the thread of a still gives: the pixels from the file of the still, or a renderer
+/// that draws it, and if its picture may be kept in a file.
+enum Made {
+    Kept(Vec<u8>),
+    Renderer(Box<Renderer>, bool),
+}
 
-/// The stills of the library, drawn when a tile first needs one.
+type Drawing = (String, u64, [u32; 2], mpsc::Receiver<Result<Made, String>>);
+
+/// The first bytes of a still file: what it is, and the version of its form.
+const TAG: &[u8; 8] = b"kabestl1";
+
+/// The folder of the still files, from the environment that `var` reads: a cache folder.
+pub fn still_folder(var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    let set = |name| {
+        var(name)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+    };
+    let cache = if cfg!(windows) {
+        set("LOCALAPPDATA")
+    } else {
+        // A value that is not absolute does not count, as the XDG specification says.
+        set("XDG_CACHE_HOME")
+            .filter(|cache| cache.is_absolute())
+            .or_else(|| Some(set("HOME")?.join(".cache")))
+    };
+    Some(cache?.join("kabe").join("stills"))
+}
+
+/// The start of a still file for the number `key` of the caller and a picture of `size`.
+fn head(key: u64, size: [u32; 2]) -> Vec<u8> {
+    [
+        &TAG[..],
+        &key.to_le_bytes(),
+        &size[0].to_le_bytes(),
+        &size[1].to_le_bytes(),
+    ]
+    .concat()
+}
+
+/// The pixels of a still file, if it has them for `key` and `size`.
+fn kept(file: &[u8], key: u64, size: [u32; 2]) -> Option<&[u8]> {
+    let head = head(key, size);
+    let pixels = file.strip_prefix(head.as_slice())?;
+    let length = size[0] as usize * size[1] as usize * 4;
+    (pixels.len() == length).then_some(pixels)
+}
+
+/// The stills of the library, drawn when a tile first needs one. A still is kept in a file
+/// too, so the next start of the window has it at once.
 pub struct Stills {
     render: RenderState,
+    /// The folder of the still files, when the system names one.
+    folder: Option<PathBuf>,
     stills: HashMap<String, Still>,
     /// The still that a thread draws now: its name, its number, its size, and the pixels or
     /// the error.
@@ -271,10 +317,11 @@ pub struct Stills {
 const OVERSAMPLE: u32 = 3;
 
 impl Stills {
-    /// No stills yet, on the graphics device of the window.
-    pub fn new(render: RenderState) -> Self {
+    /// No stills yet, on the graphics device of the window, with their files in `folder`.
+    pub fn new(render: RenderState, folder: Option<PathBuf>) -> Self {
         Self {
             render,
+            folder,
             stills: HashMap::new(),
             drawing: None,
         }
@@ -290,39 +337,57 @@ impl Stills {
         self.stills.get(name).is_some_and(|still| still.key == key)
     }
 
-    /// Draws the still whose renderer the thread has made, if it is done. Gives `true` while
-    /// a thread still makes one. The frame is drawn here and not by the thread: work that
-    /// another thread sends to the device while the window sets up its surface stops the
-    /// window.
+    /// The file of the still of `name`.
+    fn file(&self, name: &str) -> Option<PathBuf> {
+        Some(self.folder.as_ref()?.join(format!("{name}.still")))
+    }
+
+    /// Takes the still of the thread, if it is done: from its file, or drawn now with the
+    /// renderer of the thread. Gives `true` while the thread works. The frame is drawn here
+    /// and not by the thread: work that another thread sends to the device while the window
+    /// sets up its surface stops the window.
     pub fn busy(&mut self, ctx: &egui::Context) -> bool {
-        let Some((name, key, size, made)) = &self.drawing else {
+        let Some((name, key, size, made)) = self.drawing.take() else {
             return false;
         };
-        let picture = match made.try_recv() {
-            Ok(made) => made
-                .and_then(|mut renderer| {
-                    let large = size.map(|side| side * OVERSAMPLE);
-                    wallpaper::still_frame(&mut renderer, large, 10)
-                })
-                .map(|pixels| {
-                    let small = shrink(&pixels, *size, OVERSAMPLE);
-                    let size = size.map(|side| side as usize);
-                    let image = ColorImage::from_rgba_unmultiplied(size, &small);
-                    ctx.load_texture(name, image, TextureOptions::LINEAR)
-                }),
-            Err(mpsc::TryRecvError::Empty) => return true,
+        let made = match made.try_recv() {
+            Ok(made) => made,
+            Err(mpsc::TryRecvError::Empty) => {
+                self.drawing = Some((name, key, size, made));
+                return true;
+            }
             Err(mpsc::TryRecvError::Disconnected) => Err("the still was not drawn".to_string()),
         };
-        self.stills
-            .insert(name.clone(), Still { key: *key, picture });
-        self.drawing = None;
+        let small = made.and_then(|made| match made {
+            Made::Kept(small) => Ok(small),
+            Made::Renderer(mut renderer, keep) => {
+                let large = size.map(|side| side * OVERSAMPLE);
+                let small = shrink(
+                    &wallpaper::still_frame(&mut renderer, large, 10)?,
+                    size,
+                    OVERSAMPLE,
+                );
+                if let Some(file) = self.file(&name).filter(|_| keep) {
+                    let written = file.parent().map_or(Ok(()), std::fs::create_dir_all);
+                    let _ = written.and_then(|()| {
+                        std::fs::write(&file, [head(key, size), small.clone()].concat())
+                    });
+                }
+                Ok(small)
+            }
+        });
+        let picture = small.map(|small| {
+            let image = ColorImage::from_rgba_unmultiplied(size.map(|side| side as usize), &small);
+            ctx.load_texture(&name, image, TextureOptions::LINEAR)
+        });
+        self.stills.insert(name, Still { key, picture });
         false
     }
 
-    /// Starts a thread that makes the renderer for the still of the wallpaper in `folder` at
-    /// `size` pixels: its frame after 10 seconds. `key` is the number of the caller for this
-    /// wallpaper with its values. The window goes on drawing meanwhile, since the shader can
-    /// take half a second to compile.
+    /// Starts a thread that reads the still of the wallpaper in `folder` at `size` pixels
+    /// from its file, or else makes the renderer that draws it: its frame after 10 seconds.
+    /// `key` is the number of the caller for this wallpaper with its values. The window goes
+    /// on drawing meanwhile, since the shader can take half a second to compile.
     pub fn start(
         &mut self,
         ctx: &egui::Context,
@@ -333,14 +398,31 @@ impl Stills {
     ) {
         let (device, queue) = (self.render.device.clone(), self.render.queue.clone());
         let (sender, receiver) = mpsc::channel();
-        let ctx = ctx.clone();
+        let (ctx, file) = (ctx.clone(), self.file(name));
         std::thread::spawn(move || {
-            let made = Wallpaper::load(folder, &values)
-                .and_then(|wallpaper| wallpaper.still_renderer(device, queue));
+            let read = file.and_then(|file| std::fs::read(file).ok());
+            let made = match read.as_deref().and_then(|read| kept(read, key, size)) {
+                Some(pixels) => Ok(Made::Kept(pixels.to_vec())),
+                None => Wallpaper::load(folder, &values).and_then(|wallpaper| {
+                    // The clock and the playing track of a layer would be old in a file.
+                    let source = wallpaper.source();
+                    let keep = source.lines.is_empty() && source.pictures.is_empty();
+                    let renderer = wallpaper.still_renderer(device, queue)?;
+                    Ok(Made::Renderer(Box::new(renderer), keep))
+                }),
+            };
             let _ = sender.send(made);
             ctx.request_repaint();
         });
         self.drawing = Some((name.to_string(), key, size, receiver));
+    }
+
+    /// Takes the still of a wallpaper that is gone away, and its file.
+    pub fn forget(&mut self, name: &str) {
+        self.stills.remove(name);
+        if let Some(file) = self.file(name) {
+            let _ = std::fs::remove_file(file);
+        }
     }
 }
 
@@ -369,6 +451,8 @@ fn shrink(pixels: &[u8], size: [u32; 2], by: u32) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
 
     #[test]
@@ -416,5 +500,38 @@ mod tests {
         };
         assert_ne!(base, key(with_line));
         assert_eq!(shader_key(source(&values, "a")), shader_key(with_line));
+    }
+
+    #[test]
+    fn a_still_file_counts_only_for_its_number_and_its_size() {
+        let pixels: Vec<u8> = (0..24).collect();
+        let file = [head(7, [3, 2]), pixels.clone()].concat();
+        assert_eq!(kept(&file, 7, [3, 2]), Some(pixels.as_slice()));
+        assert_eq!(kept(&file, 8, [3, 2]), None);
+        assert_eq!(kept(&file, 7, [2, 3]), None);
+        assert_eq!(kept(&file[..file.len() - 1], 7, [3, 2]), None);
+        assert_eq!(kept(b"kabestl0", 7, [3, 2]), None);
+    }
+
+    #[test]
+    fn the_stills_are_in_the_cache_folder_of_the_platform() {
+        let var = |pairs: &'static [(&str, &str)]| {
+            move |name: &str| {
+                Some(OsString::from(
+                    pairs.iter().find(|(key, _)| *key == name)?.1,
+                ))
+            }
+        };
+        let tail = Path::new("kabe").join("stills");
+        if cfg!(windows) {
+            let found = still_folder(var(&[("LOCALAPPDATA", "C:/local")]));
+            assert_eq!(found, Some(Path::new("C:/local").join(&tail)));
+        } else {
+            let found = still_folder(var(&[("XDG_CACHE_HOME", "/c"), ("HOME", "/h")]));
+            assert_eq!(found, Some(Path::new("/c").join(&tail)));
+            let found = still_folder(var(&[("XDG_CACHE_HOME", "c"), ("HOME", "/h")]));
+            assert_eq!(found, Some(Path::new("/h/.cache").join(&tail)));
+        }
+        assert_eq!(still_folder(var(&[])), None);
     }
 }

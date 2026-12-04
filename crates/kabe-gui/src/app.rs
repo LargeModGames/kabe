@@ -24,7 +24,7 @@ use crate::link::{self, Link};
 use crate::login;
 use crate::look::Look;
 use crate::runner;
-use crate::stage::{Stage, Stills};
+use crate::stage::{self, Stage, Stills};
 use crate::widgets;
 
 /// The height of the strip at the bottom of the window.
@@ -202,7 +202,7 @@ impl App {
             search: String::new(),
             newest: false,
             stage: Stage::new(render.clone()),
-            stills: Stills::new(render),
+            stills: Stills::new(render, stage::still_folder(|name| std::env::var_os(name))),
             view: View::default(),
             look: None,
             editing: None,
