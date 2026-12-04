@@ -312,7 +312,7 @@ impl App {
         let key = self.view.keys[index] ^ (u64::from(size[0]) << 32) ^ u64::from(size[1]);
         if *budget && !self.stills.is_current(&entry.name, key) {
             *budget = false;
-            if !self.stills.busy(ui.ctx()) {
+            if !self.stills.busy(ui.ctx()) && !self.stills.is_current(&entry.name, key) {
                 let values = self.draft.settings().values.clone();
                 let (name, folder) = (&entry.name, entry.folder.clone());
                 self.stills
