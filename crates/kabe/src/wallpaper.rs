@@ -119,20 +119,38 @@ impl Wallpaper {
         size: [u32; 2],
         time: u32,
     ) -> Result<Vec<u8>, String> {
-        let mut renderer = Renderer::new(device, queue, STILL_FORMAT, self.source())
-            .map_err(|e| format!("{}: {e}", self.shader.display()))?;
-        let [width, height] = size.map(|side| side as f32);
-        // The frame of a run that draws 60 frames per second, with the pointer in the centre.
-        let uniforms = Uniforms {
-            resolution: [width, height],
-            mouse: [width / 2.0, height / 2.0],
-            time: wrapped_time(Duration::from_secs(time.into())),
-            delta: 1.0 / 60.0,
-            frame: time.saturating_mul(60),
-            date: local_date(),
-        };
-        renderer.still(size, &uniforms).map_err(|e| e.to_string())
+        let mut renderer = self.still_renderer(device, queue)?;
+        still_frame(&mut renderer, size, time)
     }
+
+    /// The renderer of the stills of this wallpaper, with what its first frame reads of the
+    /// playing track. This is the slow part of a still, and it sends no work to the device,
+    /// so another thread than the one that draws can do it.
+    pub fn still_renderer(
+        &self,
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+    ) -> Result<Renderer, String> {
+        let renderer = Renderer::new(device, queue, STILL_FORMAT, self.source())
+            .map_err(|e| format!("{}: {e}", self.shader.display()))?;
+        renderer.ready_media();
+        Ok(renderer)
+    }
+}
+
+/// Draws the frame at `time` seconds with a renderer of [`Wallpaper::still_renderer`].
+pub fn still_frame(renderer: &mut Renderer, size: [u32; 2], time: u32) -> Result<Vec<u8>, String> {
+    let [width, height] = size.map(|side| side as f32);
+    // The frame of a run that draws 60 frames per second, with the pointer in the centre.
+    let uniforms = Uniforms {
+        resolution: [width, height],
+        mouse: [width / 2.0, height / 2.0],
+        time: wrapped_time(Duration::from_secs(time.into())),
+        delta: 1.0 / 60.0,
+        frame: time.saturating_mul(60),
+        date: local_date(),
+    };
+    renderer.still(size, &uniforms).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

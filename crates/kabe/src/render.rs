@@ -4,6 +4,7 @@ use std::fmt;
 use std::num::NonZeroU64;
 use std::sync::Arc;
 
+use crate::lyrics;
 use crate::media::{self, Cover};
 use crate::picture::{self, Picture};
 use crate::shader::{self, Language, ShaderError, Source, Uniforms};
@@ -306,6 +307,17 @@ impl Renderer {
     #[must_use]
     pub fn format(&self) -> wgpu::TextureFormat {
         self.format
+    }
+
+    /// Loads what the first frame reads of the playing track and waits a moment for: the
+    /// cover and the lyrics. It sends no work to the device, so another thread can do it.
+    pub fn ready_media(&self) {
+        if !self.pictures.is_empty() {
+            let _ = media::cover();
+        }
+        if self.lines.iter().any(|line| lyrics::wanted(&line.text)) {
+            lyrics::fill(&mut media::now());
+        }
     }
 
     /// Draws one frame of the active shader into `target` using `uniforms`.

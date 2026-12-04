@@ -307,7 +307,7 @@ impl App {
             None => return self.stage.fail("No wallpaper yet. Click one.".to_string()),
         };
         match Wallpaper::load(path, &self.draft.settings().values) {
-            Ok(wallpaper) => self.stage.show(&wallpaper),
+            Ok(wallpaper) => self.stage.show(wallpaper),
             Err(error) => self.stage.fail(error),
         }
     }

@@ -266,7 +266,7 @@ impl App {
         };
         let work = session.work().to_path_buf();
         match Wallpaper::load(work, &self.draft.settings().values) {
-            Ok(wallpaper) => self.stage.show(&wallpaper),
+            Ok(wallpaper) => self.stage.show(wallpaper),
             Err(error) => self.stage.fail(error),
         }
     }

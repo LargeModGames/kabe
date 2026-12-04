@@ -14,7 +14,7 @@ use kabe::render::{Area, Renderer, STILL_FORMAT};
 use kabe::settings::Values;
 use kabe::shader::{Language, Source, Uniforms, local_date, wrapped_time};
 use kabe::text::Line;
-use kabe::wallpaper::Wallpaper;
+use kabe::wallpaper::{self, Wallpaper};
 
 /// A number that differs when the shader text or a value of a wallpaper differs.
 fn shader_key(source: Source<'_>) -> u64 {
@@ -41,6 +41,12 @@ pub struct Stage {
     shown: Option<u64>,
     /// The [`shader_key`] of the shader that `renderer` has.
     compiled: Option<u64>,
+    /// A renderer that a thread makes for a new shader: the [`shader_key`] of the shader,
+    /// and the renderer or why it cannot draw.
+    making: Option<(u64, mpsc::Receiver<Result<Renderer, String>>)>,
+    /// The text and the pictures of the wallpaper that was shown last, for the renderer
+    /// that comes from the thread.
+    layers: (Vec<Line>, Vec<Picture>),
     texture: Option<wgpu::Texture>,
     id: Option<TextureId>,
     start: Instant,
@@ -61,6 +67,8 @@ impl Stage {
             renderer: None,
             shown: None,
             compiled: None,
+            making: None,
+            layers: (Vec::new(), Vec::new()),
             texture: None,
             id: None,
             start: now,
@@ -112,35 +120,69 @@ impl Stage {
         }
     }
 
-    /// Puts a wallpaper on the stage. A wallpaper with an error leaves the last good picture.
-    pub fn show(&mut self, wallpaper: &Wallpaper) {
+    /// Puts a wallpaper on the stage. A new shader is compiled by a thread, since that can
+    /// take half a second, and the last picture stays until it is done. A wallpaper with an
+    /// error leaves the last good picture.
+    pub fn show(&mut self, wallpaper: Wallpaper) {
         let source = wallpaper.source();
         if self.shown == Some(key(source)) {
             return;
         }
         self.shown = Some(key(source));
         let shader = shader_key(source);
-        let (device, queue) = (self.render.device.clone(), self.render.queue.clone());
-        let made = match &mut self.renderer {
+        self.layers = (source.lines.to_vec(), source.pictures.to_vec());
+        match &mut self.renderer {
             // Moved text needs no new shader.
             Some(renderer) if self.compiled == Some(shader) => {
                 renderer.set_layers(source.lines, source.pictures);
-                Ok(())
+                self.making = None;
+                self.error = None;
             }
-            Some(renderer) => renderer.set_shader(source),
-            None => Renderer::new(device, queue, STILL_FORMAT, source).map(|renderer| {
-                self.renderer = Some(renderer);
-            }),
-        };
-        if made.is_ok() {
-            self.compiled = Some(shader);
+            // The renderer that comes takes the text of the moment.
+            _ if self
+                .making
+                .as_ref()
+                .is_some_and(|(making, _)| *making == shader) => {}
+            _ => {
+                let (device, queue) = (self.render.device.clone(), self.render.queue.clone());
+                let (sender, receiver) = mpsc::channel();
+                // The thread sends no work to the device: see [`Stills::busy`].
+                std::thread::spawn(move || {
+                    let made = Renderer::new(device, queue, STILL_FORMAT, wallpaper.source());
+                    let made = made.inspect(Renderer::ready_media);
+                    let _ = sender.send(made.map_err(|error| error.to_string()));
+                });
+                self.making = Some((shader, receiver));
+            }
         }
-        self.error = made.err().map(|error| error.to_string());
+    }
+
+    /// Takes the renderer that the thread has made, if it is done.
+    fn receive(&mut self) {
+        let Some((shader, made)) = &self.making else {
+            return;
+        };
+        let shader = *shader;
+        match made.try_recv() {
+            Ok(Ok(mut renderer)) => {
+                renderer.set_layers(&self.layers.0, &self.layers.1);
+                self.renderer = Some(renderer);
+                self.compiled = Some(shader);
+                self.error = None;
+            }
+            Ok(Err(error)) => self.error = Some(error),
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.error = Some("the shader was not compiled".to_string());
+            }
+        }
+        self.making = None;
     }
 
     /// Says that no wallpaper can be shown, and why.
     pub fn fail(&mut self, error: String) {
         self.shown = None;
+        self.making = None;
         self.error = Some(error);
     }
 
@@ -148,6 +190,7 @@ impl Stage {
     /// text and pictures inside `area`. Gives the texture for the window, or `None` while
     /// there is no picture.
     pub fn draw(&mut self, size: [u32; 2], mouse: [f32; 2], area: Area) -> Option<TextureId> {
+        self.receive();
         let clock = self.clock();
         let renderer = self.renderer.as_mut()?;
         renderer.set_area(area);
@@ -212,7 +255,7 @@ type Drawing = (
     String,
     u64,
     [u32; 2],
-    mpsc::Receiver<Result<Vec<u8>, String>>,
+    mpsc::Receiver<Result<Renderer, String>>,
 );
 
 /// The stills of the library, drawn when a tile first needs one.
@@ -247,18 +290,26 @@ impl Stills {
         self.stills.get(name).is_some_and(|still| still.key == key)
     }
 
-    /// Takes the still that the thread has drawn, if it is done. Gives `true` while a
-    /// thread still draws one.
+    /// Draws the still whose renderer the thread has made, if it is done. Gives `true` while
+    /// a thread still makes one. The frame is drawn here and not by the thread: work that
+    /// another thread sends to the device while the window sets up its surface stops the
+    /// window.
     pub fn busy(&mut self, ctx: &egui::Context) -> bool {
-        let Some((name, key, size, done)) = &self.drawing else {
+        let Some((name, key, size, made)) = &self.drawing else {
             return false;
         };
-        let picture = match done.try_recv() {
-            Ok(drawn) => drawn.map(|small| {
-                let image =
-                    ColorImage::from_rgba_unmultiplied(size.map(|side| side as usize), &small);
-                ctx.load_texture(name, image, TextureOptions::LINEAR)
-            }),
+        let picture = match made.try_recv() {
+            Ok(made) => made
+                .and_then(|mut renderer| {
+                    let large = size.map(|side| side * OVERSAMPLE);
+                    wallpaper::still_frame(&mut renderer, large, 10)
+                })
+                .map(|pixels| {
+                    let small = shrink(&pixels, *size, OVERSAMPLE);
+                    let size = size.map(|side| side as usize);
+                    let image = ColorImage::from_rgba_unmultiplied(size, &small);
+                    ctx.load_texture(name, image, TextureOptions::LINEAR)
+                }),
             Err(mpsc::TryRecvError::Empty) => return true,
             Err(mpsc::TryRecvError::Disconnected) => Err("the still was not drawn".to_string()),
         };
@@ -268,9 +319,10 @@ impl Stills {
         false
     }
 
-    /// Starts a thread that draws the still of the wallpaper in `folder` at `size` pixels:
-    /// its frame after 10 seconds. `key` is the number of the caller for this wallpaper with
-    /// its values. The window goes on drawing meanwhile, since a still can take half a second.
+    /// Starts a thread that makes the renderer for the still of the wallpaper in `folder` at
+    /// `size` pixels: its frame after 10 seconds. `key` is the number of the caller for this
+    /// wallpaper with its values. The window goes on drawing meanwhile, since the shader can
+    /// take half a second to compile.
     pub fn start(
         &mut self,
         ctx: &egui::Context,
@@ -283,11 +335,9 @@ impl Stills {
         let (sender, receiver) = mpsc::channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let large = size.map(|side| side * OVERSAMPLE);
-            let drawn = Wallpaper::load(folder, &values)
-                .and_then(|wallpaper| wallpaper.still_on(device, queue, large, 10))
-                .map(|pixels| shrink(&pixels, size, OVERSAMPLE));
-            let _ = sender.send(drawn);
+            let made = Wallpaper::load(folder, &values)
+                .and_then(|wallpaper| wallpaper.still_renderer(device, queue));
+            let _ = sender.send(made);
             ctx.request_repaint();
         });
         self.drawing = Some((name.to_string(), key, size, receiver));
