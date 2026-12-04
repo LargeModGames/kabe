@@ -1,0 +1,64 @@
+name = "Midnight Aurora"
+author = "LargeModGames"
+license = "GPL-3.0-or-later"
+shader = "midnight-aurora.wgsl"
+
+[define]
+# The colours of the theme. The light takes the accent and two turns of its hue.
+background = "#010205"
+foreground = "#e5f4f4"
+accent = "#0af27a"
+# How fast the light moves. At 6 it goes through its loop once a minute.
+speed = 6.0
+
+# The playing track. Its cover and these lines are not there while no player has a track.
+[[picture]]
+picture = "media.art"
+x = 3.2
+y = 79
+size = 10
+round = 8
+
+[[text]]
+text = "{media.title}"
+x = 11.5
+y = 79
+size = 2.5
+colour = "foreground"
+
+[[text]]
+text = "{media.artist}"
+x = 11.5
+y = 83
+size = 1.7
+colour = "accent"
+
+[[text]]
+text = "{media.album}"
+x = 11.5
+y = 86
+size = 1.45
+colour = "foreground"
+
+[[text]]
+text = "{media.position} / {media.length}"
+x = 3.2
+y = 92
+size = 1.35
+colour = "foreground"
+
+[[text]]
+text = "{media.line}"
+x = 50
+y = 65
+size = 2.5
+align = "centre"
+colour = "foreground"
+
+[[text]]
+text = "{media.next}"
+x = 50
+y = 69
+size = 1.65
+align = "centre"
+colour = "accent"
