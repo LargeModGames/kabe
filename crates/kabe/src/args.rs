@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 
+use kabe::aa::Aa;
 use kabe::command::Command;
 use kabe::pause::{OnBattery, Rules};
 use kabe::settings::{Monitor, Settings, Values};
@@ -59,7 +60,9 @@ pub struct Plan {
     pub rules: Rules,
     /// The render scale in percent.
     pub scale: NonZeroU32,
-    /// What single monitors draw in place of the main wallpaper and limit, by name.
+    /// The main anti-aliasing method.
+    pub aa: Aa,
+    /// What single monitors draw in place of the main wallpaper, limit and method, by name.
     pub monitors: BTreeMap<String, Monitor>,
     /// The values that the settings give to wallpapers.
     pub values: Values,
@@ -67,13 +70,16 @@ pub struct Plan {
 
 /// The plan of a run from the `given` command line and the settings `file`. `given` wins.
 pub fn resolve(given: Settings, mut file: Settings) -> Result<Plan, String> {
-    // A wallpaper or a frame limit of the command line holds for each monitor.
+    // A wallpaper, a frame limit or a method of the command line holds for each monitor.
     for monitor in file.monitors.values_mut() {
         if given.shader.is_some() {
             monitor.shader = None;
         }
         if given.fps.is_some() {
             monitor.fps = None;
+        }
+        if given.aa.is_some() {
+            monitor.aa = None;
         }
     }
     let settings = given.or(file);
@@ -89,6 +95,7 @@ pub fn resolve(given: Settings, mut file: Settings) -> Result<Plan, String> {
         shader,
         rules,
         scale: settings.scale.unwrap_or(FULL_SCALE),
+        aa: settings.aa.unwrap_or_default(),
         monitors: settings.monitors,
         values: settings.values,
     })
@@ -102,7 +109,8 @@ pub const HELP: &str = "\
 kabe: live shader wallpapers
 
 Usage: kabe run [WALLPAPER] [--fps N] [--seconds N] [--covered RULE]
-                            [--battery RULE] [--scale N] [--config FILE]
+                            [--battery RULE] [--scale N] [--aa METHOD]
+                            [--config FILE]
        kabe shot <WALLPAPER> <PICTURE> [--size WxH] [--time S]
        kabe set <WALLPAPER> [--monitor NAME]
        kabe reload [--config FILE]
@@ -138,6 +146,9 @@ Options for run:
       --scale N        draw the picture at N percent of the monitor size and
                        scale it up: less work for the graphics card (default
                        100)
+      --aa METHOD      smooth the edges of the picture: off (default), fxaa,
+                       smaa, ssaa (four points in each pixel: four times the
+                       work) or taa (blends the frames)
       --config FILE    read the settings from FILE
 
 Options for shot:
@@ -152,8 +163,8 @@ Library:
 
 Settings:
   The file kabe.toml in %APPDATA%\\kabe (Windows) or ~/.config/kabe (Linux)
-  can set shader, fps, covered, battery and scale. A table [monitor.NAME]
-  sets shader and fps for one monitor: NAME is as in the end line of a run
+  can set shader, fps, covered, battery, scale and aa. A table [monitor.NAME]
+  sets shader, fps and aa for one monitor: NAME is as in the end line of a run
   (DISPLAY1, eDP-1). An option of the command wins, on each monitor. A table
   [values] gives its values to each wallpaper that has a value of that name,
   and a table [wallpaper.NAME] to the wallpaper in the folder NAME.
@@ -222,6 +233,10 @@ fn parse_run(mut args: impl Iterator<Item = String>) -> Result<Parsed, String> {
                         .filter(|scale| *scale <= FULL_SCALE)
                         .ok_or("--scale needs a whole number from 1 to 100")?,
                 );
+            }
+            "--aa" => {
+                let aa = args.next().and_then(|name| Aa::from_name(&name));
+                run.settings.aa = Some(aa.ok_or("--aa needs off, fxaa, smaa, ssaa or taa")?);
             }
             "--config" => {
                 let file = args.next().ok_or("--config needs a settings file")?;
@@ -416,6 +431,7 @@ mod tests {
     fn the_command_line_wins_over_the_settings_file() {
         let given = Settings {
             fps: NonZeroU32::new(30),
+            aa: Some(Aa::Taa),
             ..Settings::default()
         };
         let file = Settings {
@@ -424,6 +440,7 @@ mod tests {
             pause_covered: Some(false),
             on_battery: Some(OnBattery::Draw),
             scale: NonZeroU32::new(50),
+            aa: Some(Aa::Smaa),
             ..Settings::default()
         };
         let rules = Rules {
@@ -435,6 +452,7 @@ mod tests {
             shader: PathBuf::from("a.glsl"),
             rules,
             scale: NonZeroU32::new(50).unwrap(),
+            aa: Aa::Taa,
             monitors: BTreeMap::new(),
             values: Values::default(),
         };
@@ -446,6 +464,7 @@ mod tests {
         let table = Monitor {
             shader: Some(PathBuf::from("b.wgsl")),
             fps: NonZeroU32::new(30),
+            aa: Some(Aa::Fxaa),
         };
         let file = || Settings {
             shader: Some(PathBuf::from("a.glsl")),
@@ -469,6 +488,28 @@ mod tests {
         let with_fps = resolve(given, file()).unwrap();
         assert_eq!(with_fps.monitors["DISPLAY2"].fps, None);
         assert_eq!(with_fps.monitors["DISPLAY2"].shader, table.shader);
+        let given = Settings {
+            aa: Some(Aa::Ssaa),
+            ..Settings::default()
+        };
+        let with_aa = resolve(given, file()).unwrap();
+        assert_eq!(with_aa.monitors["DISPLAY2"].aa, None);
+        assert_eq!(with_aa.monitors["DISPLAY2"].fps, table.fps);
+    }
+
+    #[test]
+    fn run_reads_the_anti_aliasing_method() {
+        let aa = |value| match parse_strs(&["run", "a.wgsl", "--aa", value]) {
+            Ok(Parsed::Run(run)) => Ok(run.settings.aa),
+            Ok(other) => panic!("{other:?}"),
+            Err(error) => Err(error),
+        };
+        assert_eq!(aa("smaa"), Ok(Some(Aa::Smaa)));
+        assert_eq!(aa("off"), Ok(Some(Aa::Off)));
+        assert_eq!(
+            aa("msaa"),
+            Err("--aa needs off, fxaa, smaa, ssaa or taa".to_string())
+        );
     }
 
     #[test]
@@ -486,6 +527,7 @@ mod tests {
             shader: PathBuf::from("a.wgsl"),
             rules,
             scale: NonZeroU32::new(100).unwrap(),
+            aa: Aa::Off,
             monitors: BTreeMap::new(),
             values: Values::default(),
         };

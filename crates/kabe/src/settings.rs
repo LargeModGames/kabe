@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+use crate::aa::Aa;
 use crate::library::Library;
 use crate::manifest::{self, Value};
 use crate::pause::OnBattery;
@@ -34,7 +35,10 @@ pub struct Settings {
     pub on_battery: Option<OnBattery>,
     /// The render scale in percent, from 1 to 100.
     pub scale: Option<NonZeroU32>,
-    /// What single monitors draw in place of `shader` and `fps`, by the name of the monitor.
+    /// The anti-aliasing method.
+    pub aa: Option<Aa>,
+    /// What single monitors draw in place of `shader`, `fps` and `aa`, by the name of the
+    /// monitor.
     pub monitors: BTreeMap<String, Monitor>,
     /// The values for wallpapers.
     pub values: Values,
@@ -48,6 +52,8 @@ pub struct Monitor {
     pub shader: Option<PathBuf>,
     /// The frame limit in frames per second.
     pub fps: Option<NonZeroU32>,
+    /// The anti-aliasing method.
+    pub aa: Option<Aa>,
 }
 
 impl Settings {
@@ -60,6 +66,7 @@ impl Settings {
             pause_covered: self.pause_covered.or(other.pause_covered),
             on_battery: self.on_battery.or(other.on_battery),
             scale: self.scale.or(other.scale),
+            aa: self.aa.or(other.aa),
             monitors: if self.monitors.is_empty() {
                 other.monitors
             } else {
@@ -83,6 +90,7 @@ struct File {
     covered: Option<Rule>,
     battery: Option<Battery>,
     scale: Option<NonZeroU32>,
+    aa: Option<Aa>,
     #[serde(default)]
     monitor: BTreeMap<String, Monitor>,
     #[serde(default)]
@@ -148,6 +156,7 @@ pub fn parse(text: &str) -> Result<Settings, String> {
             Battery::Limit(limit) => OnBattery::Limit(limit),
         }),
         scale: file.scale,
+        aa: file.aa,
         monitors: file.monitor,
         values: Values {
             all: file.values,
@@ -223,8 +232,8 @@ mod tests {
 
     #[test]
     fn a_file_with_each_key_is_read() {
-        let text =
-            "shader = 'a.glsl'\nfps = 30\ncovered = \"draw\"\nbattery = \"pause\"\nscale = 50\n";
+        let text = "shader = 'a.glsl'\nfps = 30\ncovered = \"draw\"\nbattery = \"pause\"\n\
+                    scale = 50\naa = \"smaa\"\n";
         assert_eq!(
             parse(text),
             Ok(Settings {
@@ -233,9 +242,12 @@ mod tests {
                 pause_covered: Some(false),
                 on_battery: Some(OnBattery::Pause),
                 scale: fps(50),
+                aa: Some(Aa::Smaa),
                 ..Settings::default()
             })
         );
+        let error = parse("aa = \"msaa\"").unwrap_err();
+        assert!(error.contains("expected one of"), "{error}");
     }
 
     #[test]
@@ -277,11 +289,12 @@ mod tests {
     #[test]
     fn a_monitor_table_has_its_own_shader_and_frame_limit() {
         let text = "shader = \"a.glsl\"\n[monitor.DISPLAY2]\nshader = \"b.wgsl\"\nfps = 30\n\
-                    [monitor.\"eDP-1\"]\nfps = 24\n";
+                    aa = \"taa\"\n[monitor.\"eDP-1\"]\nfps = 24\n";
         let monitors = parse(text).unwrap().monitors;
         let display2 = Monitor {
             shader: Some(PathBuf::from("b.wgsl")),
             fps: fps(30),
+            aa: Some(Aa::Taa),
         };
         assert_eq!(monitors["DISPLAY2"], display2);
         assert_eq!(monitors["eDP-1"].fps, fps(24));
@@ -328,6 +341,7 @@ mod tests {
             pause_covered: Some(false),
             on_battery: None,
             scale: fps(75),
+            aa: Some(Aa::Fxaa),
             monitors: BTreeMap::new(),
             values: Values {
                 all: BTreeMap::from([("speed".to_string(), Value::Int(2))]),

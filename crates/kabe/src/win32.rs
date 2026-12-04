@@ -186,6 +186,7 @@ impl Output {
             queue.clone(),
             window.drawn,
             show.wallpaper(&name).source(),
+            show.aa(&name),
         )
         .map_err(|e| e.to_string())?;
         let now = Instant::now();

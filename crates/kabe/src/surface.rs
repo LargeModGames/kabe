@@ -2,6 +2,7 @@
 
 use std::num::NonZeroU32;
 
+use crate::aa::Aa;
 use crate::render::{Area, RenderError, Renderer};
 use crate::shader::{Source, Uniforms};
 
@@ -25,7 +26,8 @@ pub struct Target {
 }
 
 impl Target {
-    /// Configures `surface` for `size` in pixels and builds a renderer for `source`.
+    /// Configures `surface` for `size` in pixels and builds a renderer for `source` that
+    /// smooths its picture with `aa`.
     pub fn new(
         surface: wgpu::Surface<'static>,
         adapter: &wgpu::Adapter,
@@ -33,6 +35,7 @@ impl Target {
         queue: wgpu::Queue,
         size: [u32; 2],
         source: Source<'_>,
+        aa: Aa,
     ) -> Result<Self, RenderError> {
         let mut config = surface
             .get_default_config(adapter, size[0], size[1])
@@ -44,7 +47,7 @@ impl Target {
         }
         config.present_mode = wgpu::PresentMode::Fifo;
         surface.configure(&device, &config);
-        let renderer = Renderer::new(device.clone(), queue.clone(), config.format, source)?;
+        let renderer = Renderer::with_aa(device.clone(), queue.clone(), config.format, source, aa)?;
         Ok(Self {
             surface,
             config,
@@ -57,6 +60,12 @@ impl Target {
     /// Draws another wallpaper from the next frame on. An error keeps the old one.
     pub fn set_shader(&mut self, source: Source<'_>) -> Result<(), RenderError> {
         self.renderer.set_shader(source)
+    }
+
+    /// Smooths the picture with `aa` from the next frame on. The answer says if the shader
+    /// must be set again.
+    pub fn set_aa(&mut self, aa: Aa) -> bool {
+        self.renderer.set_aa(aa)
     }
 
     /// Replaces the text lines and the pictures of the wallpaper, with no new shader.

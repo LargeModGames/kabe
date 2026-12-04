@@ -180,6 +180,7 @@ impl App {
             self.queue.clone(),
             pixels,
             self.show.wallpaper(name).source(),
+            self.show.aa(name),
         )
         .map_err(|e| e.to_string())
     }

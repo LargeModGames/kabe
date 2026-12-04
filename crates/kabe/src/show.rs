@@ -7,6 +7,7 @@ use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use kabe::aa::Aa;
 use kabe::command::Monitor;
 use kabe::pause::Rules;
 use kabe::render::Area;
@@ -21,6 +22,7 @@ struct Own {
     monitor: String,
     wallpaper: Option<Wallpaper>,
     fps: Option<NonZeroU32>,
+    aa: Option<Aa>,
 }
 
 /// Makes the plan of a run from a settings file: the file of a `reload` command, or with
@@ -34,6 +36,7 @@ pub const NEW_SCALE: &str = "ok\nthe render scale changes with the next run\n";
 pub struct Show {
     main: Wallpaper,
     fps: NonZeroU32,
+    aa: Aa,
     own: Vec<Own>,
     /// The values that the settings give to wallpapers.
     values: Values,
@@ -69,12 +72,14 @@ impl Show {
                     .map(|path| load(path, &values))
                     .transpose()?,
                 fps: settings.fps,
+                aa: settings.aa,
             })
         });
         Ok(Self {
             own: own.collect::<Result<_, String>>()?,
             main: load(plan.shader, &values)?,
             fps: plan.rules.fps,
+            aa: plan.aa,
             values,
             replan,
         })
@@ -93,14 +98,18 @@ impl Show {
         let new = Self::load(plan, Rc::clone(&self.replan))?;
         for (name, target, stale) in outputs {
             let (source, old) = (new.wallpaper(name).source(), self.wallpaper(name).source());
-            if source == old {
+            let aa = new.aa(name);
+            if source == old && aa == self.aa(name) {
                 continue;
             }
-            match target {
-                // Moved text needs no new shader.
-                Some(target) if source.same_shader(&old) => target.set_layers(source),
-                Some(target) => target.set_shader(source).map_err(|e| e.to_string())?,
-                None => {}
+            if let Some(target) = target {
+                // A method with its own entry point and a new shader both compile. Moved text
+                // needs no new shader.
+                if target.set_aa(aa) || !source.same_shader(&old) {
+                    target.set_shader(source).map_err(|e| e.to_string())?;
+                } else {
+                    target.set_layers(source);
+                }
             }
             *stale = true;
         }
@@ -123,6 +132,12 @@ impl Show {
     pub fn fps(&self, monitor: &str) -> NonZeroU32 {
         let own = self.own(monitor).and_then(|own| own.fps);
         own.unwrap_or(self.fps)
+    }
+
+    /// The anti-aliasing method of the monitor with this name.
+    pub fn aa(&self, monitor: &str) -> Aa {
+        let own = self.own(monitor).and_then(|own| own.aa);
+        own.unwrap_or(self.aa)
     }
 
     /// Puts the wallpaper at `path` on the outputs (name, target, stale mark) of `monitor`.
@@ -169,6 +184,7 @@ impl Show {
                 monitor: monitor.to_string(),
                 wallpaper: Some(wallpaper),
                 fps: None,
+                aa: None,
             }),
         }
     }
@@ -220,6 +236,7 @@ mod tests {
                 on_battery: OnBattery::Pause,
             },
             scale: FULL_SCALE,
+            aa: Aa::Off,
             monitors: BTreeMap::new(),
             values: kabe::settings::parse(settings).unwrap().values,
         }
@@ -235,19 +252,24 @@ mod tests {
             replan: fixed(),
             main: wallpaper(),
             fps: fps(60),
+            aa: Aa::Fxaa,
             own: vec![
                 Own {
                     monitor: "DISPLAY2".to_string(),
                     wallpaper: None,
                     fps: Some(fps(30)),
+                    aa: Some(Aa::Taa),
                 },
                 Own {
                     monitor: "eDP-1".to_string(),
                     wallpaper: Some(wallpaper()),
                     fps: None,
+                    aa: None,
                 },
             ],
         };
+        assert_eq!(show.aa("display2"), Aa::Taa);
+        assert_eq!(show.aa("eDP-1"), Aa::Fxaa);
         assert_eq!(show.fps("DISPLAY1"), fps(60));
         assert_eq!(show.fps("display2"), fps(30));
         assert_eq!(show.fps("eDP-1"), fps(60));
@@ -262,6 +284,7 @@ mod tests {
         let mut show = Show {
             main: Wallpaper::load(star.clone(), &Values::default()).unwrap(),
             fps,
+            aa: Aa::Off,
             own: Vec::new(),
             values: Values::default(),
             replan: fixed(),
@@ -322,11 +345,17 @@ mod tests {
                 None => Ok(plan(star.clone(), 60, "")),
                 Some("same") => Ok(plan(star.clone(), 30, "")),
                 Some("values") => Ok(plan(star.clone(), 30, "[values]\nmousespeed = 0.5\n")),
+                Some("aa") => {
+                    let mut plan = plan(star.clone(), 30, "[values]\nmousespeed = 0.5\n");
+                    plan.aa = Aa::Smaa;
+                    Ok(plan)
+                }
                 Some("monitor") => {
                     let mut plan = plan(star.clone(), 144, "");
                     let table = Table {
                         shader: Some(upland.clone()),
                         fps: NonZeroU32::new(24),
+                        aa: None,
                     };
                     plan.monitors.insert("DISPLAY2".to_string(), table);
                     plan.scale = NonZeroU32::new(50).unwrap();
@@ -362,6 +391,7 @@ mod tests {
             reload("values"),
             (Ok((30, 100)), [true, true], [30, 30], false)
         );
+        assert_eq!(reload("aa"), (Ok((30, 100)), [true, true], [30, 30], false));
         assert_eq!(
             reload("monitor"),
             (Ok((144, 50)), [true, true], [144, 24], true)
