@@ -116,7 +116,7 @@ fn outline(ui: &Ui, look: &Look, rect: Rect) {
 
 impl App {
     /// The folder of the working folders: beside the wallpaper folder of the user.
-    fn works(&self) -> Option<PathBuf> {
+    pub(super) fn works(&self) -> Option<PathBuf> {
         let user = self.library.user.as_deref()?;
         Some(user.parent()?.join("editing"))
     }

@@ -13,7 +13,8 @@ use kabe::settings::Settings;
 use kabe::wallpaper::Wallpaper;
 
 use super::{App, Field, Shown, pixels, rect_at, region};
-use crate::catalog::Source;
+use crate::catalog::{self, Source};
+use crate::draft::Draft;
 use crate::look::Look;
 use crate::widgets::{self, FIELD, TEXT, TILE_LABEL, Tile, mono, plain, strong};
 
@@ -412,9 +413,75 @@ impl App {
             }
         }
         ui.add_space(14.0);
-        if widgets::button(ui, look, "Edit", false, 0.0).clicked() {
-            self.edit_entry(index);
+        let (mut edit, mut delete) = (false, false);
+        let asked = self.deleting.as_deref() == Some(entry.name.as_str());
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 16.0;
+            edit = widgets::button(ui, look, "Edit", false, 0.0).clicked();
+            if entry.source == Source::Mine && !asked {
+                delete = widgets::link(ui, look, "Delete").clicked();
+            }
+        });
+        if asked {
+            ui.add_space(10.0);
+            let ask = format!("Delete {}? Its folder does not come back.", entry.title);
+            let ask = egui::RichText::new(ask).font(plain(12.5)).color(look.fg);
+            ui.add(egui::Label::new(ask).wrap());
+            ui.horizontal(|ui| {
+                delete = widgets::button(ui, look, "Delete", true, 0.0).clicked();
+                if widgets::button(ui, look, "Keep", false, 0.0).clicked() {
+                    self.deleting = None;
+                }
+            });
         }
+        if edit {
+            self.edit_entry(index);
+        } else if delete && asked {
+            self.delete_entry(index);
+        } else if delete {
+            self.deleting = Some(entry.name.clone());
+        }
+    }
+
+    /// Deletes a wallpaper of the user. A monitor that drew it draws the main wallpaper,
+    /// and a main wallpaper that was it becomes the first one that came with kabe. The
+    /// settings file changes at once too, since the folder does not come back.
+    fn delete_entry(&mut self, index: usize) {
+        self.deleting = None;
+        let (Some(user), Source::Mine) = (self.library.user.clone(), self.entries[index].source)
+        else {
+            return;
+        };
+        let name = self.entries[index].name.clone();
+        let shipped = self.entries.iter().find(|e| e.source == Source::Shipped);
+        let main = shipped.map(|entry| entry.name.clone());
+        self.draft.forget(&name, main.as_deref());
+        let file = self.file.clone().filter(|_| self.locked.is_none());
+        if let (Some(file), Ok(mut saved)) = (file, Draft::parse(&self.saved)) {
+            saved.forget(&name, main.as_deref());
+            let text = saved.text();
+            if text != self.saved {
+                if let Err(error) = std::fs::write(&file, &text) {
+                    self.note = Some(format!("cannot write {}: {error}", file.display()));
+                    return;
+                }
+                self.saved = text;
+            }
+        }
+        if self
+            .editor
+            .session
+            .as_ref()
+            .is_some_and(|s| s.name() == name)
+        {
+            self.editor.session = None;
+        }
+        let works = self.works();
+        if let Err(error) = catalog::delete(&user, works.as_deref(), &name) {
+            self.note = Some(error);
+        }
+        self.entries = catalog::scan(&self.library);
+        self.apply();
     }
 
     /// The label of a value and the field that changes it for this wallpaper.

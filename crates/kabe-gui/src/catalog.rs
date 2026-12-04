@@ -130,6 +130,17 @@ pub fn add(user: &Path, source: &Path) -> Result<String, String> {
     Ok(name.to_string())
 }
 
+/// Deletes the wallpaper `name` from `user`, the wallpaper folder of the user, and its
+/// working folder from `works`.
+pub fn delete(user: &Path, works: Option<&Path>, name: &str) -> Result<(), String> {
+    let folders = [Some(user.join(name)), works.map(|works| works.join(name))];
+    for folder in folders.into_iter().flatten().filter(|f| f.exists()) {
+        std::fs::remove_dir_all(&folder)
+            .map_err(|e| format!("cannot delete {}: {e}", folder.display()))?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -243,5 +254,30 @@ mod tests {
         );
         assert_eq!(entries[1].folder, root.join("shipped").join("massif"));
         assert!(none.is_empty());
+    }
+
+    #[test]
+    fn a_delete_takes_the_wallpaper_and_its_working_folder() {
+        let root = std::env::temp_dir().join(format!("kabe-delete-{}", std::process::id()));
+        let (user, works) = (root.join("user"), root.join("editing"));
+        let folders = [
+            "user/gone",
+            "editing/gone",
+            "user/solo",
+            "user/kept",
+            "editing/kept",
+        ];
+        for folder in folders {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+            std::fs::write(root.join(folder).join(manifest::FILE), "").unwrap();
+        }
+        let deleted = [
+            delete(&user, Some(&works), "gone"),
+            delete(&user, Some(&works), "solo"),
+        ];
+        let left = folders.map(|folder| root.join(folder).exists());
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(deleted, [Ok(()), Ok(())]);
+        assert_eq!(left, [false, false, false, true, true]);
     }
 }

@@ -98,6 +98,25 @@ impl Draft {
         self.changed();
     }
 
+    /// Takes the wallpaper `name` out of the file: a monitor that drew it draws the main
+    /// wallpaper, a main wallpaper that was `name` becomes `main`, and its own values go.
+    pub fn forget(&mut self, name: &str, main: Option<&str>) {
+        let is = |item: Option<&Item>| item.and_then(Item::as_str) == Some(name);
+        let root = self.doc.as_table_mut();
+        if is(root.get("shader")) {
+            match main {
+                Some(main) => put(root, "shader", main.into()),
+                None => drop(root.remove("shader")),
+            }
+        }
+        each(root, "monitor", |table| {
+            if is(table.get("shader")) {
+                table.remove("shader");
+            }
+        });
+        self.clear_values(name);
+    }
+
     /// Sets the frame limit of `monitor`, or with `None` of the run. No limit takes the key
     /// away, so the default holds.
     pub fn set_fps(&mut self, monitor: Option<&str>, fps: Option<NonZeroU32>) {
@@ -302,6 +321,21 @@ accent = \"#7aa2f7\"
         draft.clear_values("survey-massif");
         draft.clear_values("star-nest");
         assert_eq!(draft.text(), FILE.replace("#7aa2f7", "#ff8000"));
+    }
+
+    #[test]
+    fn a_deleted_wallpaper_leaves_the_file() {
+        let mut draft = Draft::parse(FILE).unwrap();
+        draft.set_value(Some("fields-drift"), "speed", Value::Float(3.0));
+        draft.forget("fields-drift", Some("star-nest"));
+        assert_eq!(
+            draft.text(),
+            FILE.replace("shader = \"fields-drift\"\n", "")
+        );
+        draft.forget("survey-massif", Some("star-nest"));
+        assert_eq!(draft.settings().shader, Some(PathBuf::from("star-nest")));
+        draft.forget("star-nest", None);
+        assert_eq!(draft.settings().shader, None);
     }
 
     #[test]

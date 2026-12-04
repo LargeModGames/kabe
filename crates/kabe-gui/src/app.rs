@@ -119,6 +119,8 @@ pub struct App {
     editor: editor::Editor,
     /// The file dialog of "Add wallpaper", while it is open.
     adding: Option<mpsc::Receiver<Option<PathBuf>>>,
+    /// The wallpaper of the user whose Delete waits for the second click.
+    deleting: Option<String>,
     /// The window ends.
     done: bool,
     #[cfg(debug_assertions)]
@@ -214,6 +216,7 @@ impl App {
             opens_was: false,
             editor: editor::Editor::new(),
             adding: None,
+            deleting: None,
             done: false,
             #[cfg(debug_assertions)]
             test: test::Test::from_env(),
