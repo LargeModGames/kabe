@@ -5,6 +5,7 @@ use std::num::NonZeroU64;
 use std::sync::Arc;
 
 use crate::aa::{self, Aa, Post};
+use crate::audio;
 use crate::lyrics;
 use crate::media::{self, Cover};
 use crate::picture::{self, Picture};
@@ -101,8 +102,12 @@ pub struct Renderer {
     pipeline: wgpu::RenderPipeline,
     uniform_buffer: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
+    /// The spectrum and the waveform of the sound, see [`audio::Frame::texture`].
+    audio_texture: wgpu::Texture,
     /// The shader reads the playing track.
     media: bool,
+    /// The wallpaper reacts to the sound.
+    audio: bool,
     lines: Vec<Line>,
     /// Draws `lines`. A wallpaper with no text has none.
     layer: Option<Layer>,
@@ -199,26 +204,76 @@ impl Renderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let audio_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("kabe-audio"),
+            size: wgpu::Extent3d {
+                width: audio::BINS,
+                height: 2,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        write_audio(&queue, &audio_texture, &audio::Frame::silent());
+        let audio_view = audio_texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let audio_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("kabe-audio"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let fragment = |binding, ty| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty,
+            count: None,
+        };
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("kabe-bind-group-layout"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: NonZeroU64::new(shader::UNIFORM_SIZE as u64),
-                },
-                count: None,
-            }],
+            entries: &[
+                fragment(
+                    0,
+                    wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: NonZeroU64::new(shader::UNIFORM_SIZE as u64),
+                    },
+                ),
+                fragment(
+                    1,
+                    wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                ),
+                fragment(
+                    2,
+                    wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                ),
+            ],
         });
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("kabe-bind-group"),
             layout: &bind_group_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: uniform_buffer.as_entire_binding(),
-            }],
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uniform_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&audio_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&audio_sampler),
+                },
+            ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("kabe-pipeline-layout"),
@@ -236,7 +291,9 @@ impl Renderer {
             pipeline,
             uniform_buffer,
             bind_group,
+            audio_texture,
             media: reads_media(source),
+            audio: source.audio,
             lines: Vec::new(),
             layer: None,
             pictures: Vec::new(),
@@ -310,6 +367,10 @@ impl Renderer {
             post.reset();
         }
         self.media = reads_media(source);
+        if self.audio && !source.audio {
+            write_audio(&self.queue, &self.audio_texture, &audio::Frame::silent());
+        }
+        self.audio = source.audio;
         self.set_lines(source.lines);
         self.set_pictures(source.pictures);
         Ok(())
@@ -396,7 +457,14 @@ impl Renderer {
         let size = [target.width(), target.height()];
         let area = self.area.pixels(size);
         self.drawn = area;
-        let bytes = shader::pack_uniforms(uniforms, media, area);
+        let levels = if self.audio {
+            let sound = audio::now();
+            write_audio(&self.queue, &self.audio_texture, &sound);
+            sound.levels
+        } else {
+            [0.0; 8]
+        };
+        let bytes = shader::pack_uniforms(uniforms, media, area, levels);
         self.queue.write_buffer(&self.uniform_buffer, 0, &bytes);
         if let Some(layer) = &mut self.picture_layer {
             layer.prepare(&self.device, &self.queue, &self.pictures, size, area, cover);
@@ -467,9 +535,15 @@ impl Renderer {
         let internal_scope = self.device.push_error_scope(wgpu::ErrorFilter::Internal);
         let validation_scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let texture = offscreen(&self.device, size, self.format);
+        // A still draws silence, and never starts the capture.
+        let audio = std::mem::replace(&mut self.audio, false);
+        if audio {
+            write_audio(&self.queue, &self.audio_texture, &audio::Frame::silent());
+        }
         let pixels = self
             .render(&texture, uniforms)
             .and_then(|()| read_pixels(&self.device, &self.queue, &texture));
+        self.audio = audio;
         let validation_err = pollster::block_on(validation_scope.pop());
         let internal_err = pollster::block_on(internal_scope.pop());
         let oom_err = pollster::block_on(oom_scope.pop());
@@ -478,6 +552,20 @@ impl Renderer {
         }
         pixels
     }
+}
+
+/// Puts the spectrum and the waveform of `sound` into the audio texture.
+fn write_audio(queue: &wgpu::Queue, texture: &wgpu::Texture, sound: &audio::Frame) {
+    queue.write_texture(
+        texture.as_image_copy(),
+        &sound.texture,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(audio::BINS),
+            rows_per_image: None,
+        },
+        texture.size(),
+    );
 }
 
 /// The shader text names the `media` uniform. Only then does the reader of the track start.

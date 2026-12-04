@@ -17,12 +17,14 @@ use kabe::shader::{Language, Source, Uniforms, local_date, wrapped_time};
 use kabe::text::Line;
 use kabe::wallpaper::{self, Wallpaper};
 
-/// A number that differs when the shader text or a value of a wallpaper differs.
+/// A number that differs when the shader text, a value of a wallpaper or its use of the
+/// sound differs.
 fn shader_key(source: Source<'_>) -> u64 {
     let mut hasher = DefaultHasher::new();
     (source.language == Language::Glsl).hash(&mut hasher);
     source.defines.hash(&mut hasher);
     source.text.hash(&mut hasher);
+    source.audio.hash(&mut hasher);
     hasher.finish()
 }
 
@@ -479,6 +481,7 @@ mod tests {
             text,
             lines: &[],
             pictures: &[],
+            audio: false,
         };
         let base = key(source(&values, "a"));
         assert_eq!(base, key(source(&values, "a")));

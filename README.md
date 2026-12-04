@@ -377,6 +377,10 @@ A WGSL wallpaper shader defines `main_image`. It reads the uniform block `kabe`:
 //                             1 while it plays, 1 while a player has a track
 // kabe.area: vec4<f32>        the free part of the picture in pixels: left, top,
 //                             right, bottom, with the origin at the top left
+// kabe.audio: vec4<f32>       the sound: bass, mid, treble and their mean
+// kabe.audio_att: vec4<f32>   the same four, smoothed
+// kabe_audio_texture          spectrum (row 0) and waveform (row 1), 512x2
+// kabe_audio_sampler          a linear sampler for it
 
 fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
     let uv = frag_coord / kabe.resolution;
@@ -390,6 +394,24 @@ media players of the system, as the text parts in "Text over the picture" do. A 
 reads the same four numbers as `kabe_media`. `kabe.area` is the part of the picture that no
 bar of the system covers (see "Text over the picture"): a shader can keep its frame or its
 marks in it.
+
+### Sound
+
+A wallpaper with `audio = true` in its `wallpaper.toml` reacts to the sound the computer
+plays: a loopback of the default output on Windows, the monitor of the default output
+through PulseAudio or pipewire-pulse on Linux. kabe listens only while such a wallpaper is
+drawn, and stops a second or two after the last frame. Other wallpapers read silence.
+
+`kabe.audio` has the bass (20 to 250 Hz), the mid (250 Hz to 4 kHz), the treble (4 to 16
+kHz) and their mean, as MilkDrop gives them: each against its own average of the last
+seconds, so 1 is normal loudness at any volume, 0 is silence, and a hit after a quiet part
+goes far above 1. `kabe.audio_att` rises as fast and falls slower. The texture has the
+layout of Shadertoy's sound input: row 0 is the spectrum from 20 Hz to 20 kHz on a log
+scale, row 1 the newest waveform with 0.5 for zero. Read it with
+`textureSampleLevel(kabe_audio_texture, kabe_audio_sampler, vec2(x, 0.25), 0.0)` for the
+spectrum, and `y = 0.75` for the waveform. A GLSL shader reads the same values as
+`kabe_audio` and `kabe_audio_att`, and the texture as `iChannel0`. A still and `kabe shot`
+draw silence.
 
 ### GLSL in the Shadertoy form
 
@@ -414,8 +436,10 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
 As on Shadertoy, `fragCoord` and `iMouse` have their origin at the bottom left, the month
 of `iDate` counts from 0, and the alpha value of `fragColor` is not used. The differences from Shadertoy:
 
-- Only the inputs above exist, and `iArea` is kabe's own. kabe has no textures and no buffers yet, so a shader
-  that reads `iChannel0` to `iChannel3` does not run.
+- Only the inputs above exist, and `iArea` is kabe's own. `iChannel0` is the sound (see
+  "Sound") in a wallpaper with `audio = true`. kabe has no other textures and no buffers
+  yet, so a shader that reads `iChannel1` to `iChannel3`, or a picture in `iChannel0`,
+  does not run.
 - kabe does not know the mouse buttons. `iMouse.xy` follows the pointer all the time,
   and a shader never sees a click.
 - The shader must not have a `#version` line.

@@ -86,6 +86,9 @@
   click on a package open it.
 - The two programs and the window of `kabe-gui` have the kabe icon: 壁 on a tile of dark
   glass. Its files are in `assets/icon`.
+- A wallpaper with `audio = true` reacts to the sound the computer plays: `kabe.audio`
+  and `kabe.audio_att` (bass, mid, treble, mean), and a 512x2 spectrum and waveform
+  texture that GLSL reads as `iChannel0`. kabe listens only while such a wallpaper draws.
 
 ### Changed
 

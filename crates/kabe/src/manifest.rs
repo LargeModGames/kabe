@@ -36,6 +36,9 @@ pub struct Manifest {
     /// The pictures that kabe draws over the shader, under the text.
     #[serde(default)]
     pub picture: Vec<Picture>,
+    /// The shader reacts to the sound the computer plays. Only then does kabe capture it.
+    #[serde(default)]
+    pub audio: bool,
 }
 
 /// A table `[[picture]]`: one picture over the shader.
