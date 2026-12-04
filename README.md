@@ -65,11 +65,11 @@ over the shader are not touched. The methods:
 
 | Method | What it does | Cost |
 |---|---|---|
-| `off` | nothing (the default) | none |
+| `off` | nothing | none |
 | `fxaa` | one pass that softens the edges it finds; fine lines can still shimmer | very low |
 | `smaa` | three passes that follow the shapes of the edges; fine lines can still shimmer | low |
 | `ssaa` | the shader draws four points in each pixel: the smoothest picture | four times the shader |
-| `taa` | the shader draws at a moving point in each pixel, and the frames are blended | low; a short trail behind fast motion |
+| `taa` | the shader draws at a moving point in each pixel, and the frames are blended (the default) | low; a short trail behind fast motion |
 
 On Wayland:
 
@@ -108,7 +108,7 @@ shader = "survey-massif"   # a name of the library, or a path from the folder of
 # shader = 'C:\wallpapers\star.glsl'   # a path with backslashes needs single quotes
 fps = 60
 scale = 100            # the picture size in percent, from 1 to 100
-aa = "off"             # or "fxaa", "smaa", "ssaa", "taa"
+aa = "taa"             # or "off", "fxaa", "smaa", "ssaa"
 covered = "pause"      # or "draw"
 battery = "pause"      # or "draw", or a number: the frame limit on battery power
 ```

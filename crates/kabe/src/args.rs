@@ -146,9 +146,9 @@ Options for run:
       --scale N        draw the picture at N percent of the monitor size and
                        scale it up: less work for the graphics card (default
                        100)
-      --aa METHOD      smooth the edges of the picture: off (default), fxaa,
-                       smaa, ssaa (four points in each pixel: four times the
-                       work) or taa (blends the frames)
+      --aa METHOD      smooth the edges of the picture: taa (default; blends
+                       the frames), off, fxaa, smaa or ssaa (four points in
+                       each pixel: four times the work)
       --config FILE    read the settings from FILE
 
 Options for shot:
@@ -527,7 +527,7 @@ mod tests {
             shader: PathBuf::from("a.wgsl"),
             rules,
             scale: NonZeroU32::new(100).unwrap(),
-            aa: Aa::Off,
+            aa: Aa::Taa,
             monitors: BTreeMap::new(),
             values: Values::default(),
         };

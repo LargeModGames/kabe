@@ -267,10 +267,10 @@ impl App {
             let names = METHODS.map(|(_, name, _)| name);
             let on = METHODS.iter().position(|(each, _, _)| *each == aa);
             if let Some(choice) = widgets::segments(ui, look, "aa", &names, on, vec2(0.0, FIELD)) {
-                // Off is the default, so it needs no key.
+                // The default needs no key.
                 let chosen = METHODS[choice].0;
                 self.draft
-                    .set_aa(None, (chosen != Aa::Off).then_some(chosen));
+                    .set_aa(None, (chosen != Aa::default()).then_some(chosen));
                 self.changed();
             }
         });

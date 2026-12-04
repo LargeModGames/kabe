@@ -136,7 +136,7 @@ impl Draft {
     }
 
     /// Sets the anti-aliasing method of `monitor`, or with `None` of the run. No method takes
-    /// the key away: the monitor follows the run, and the run has none.
+    /// the key away: the monitor follows the run, and the run has the default.
     pub fn set_aa(&mut self, monitor: Option<&str>, aa: Option<Aa>) {
         let root = self.doc.as_table_mut();
         let table = match monitor {

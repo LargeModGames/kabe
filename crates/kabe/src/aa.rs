@@ -8,7 +8,6 @@ use serde::Deserialize;
 #[serde(rename_all = "lowercase")]
 pub enum Aa {
     /// None.
-    #[default]
     Off,
     /// One pass that softens the edges that it finds.
     Fxaa,
@@ -17,6 +16,7 @@ pub enum Aa {
     /// The shader draws four points in each pixel.
     Ssaa,
     /// The shader draws a moving point in each pixel, and the frames are blended.
+    #[default]
     Taa,
 }
 
@@ -439,6 +439,6 @@ mod tests {
             assert_eq!(Aa::from_name(aa.name()), Some(aa));
         }
         assert_eq!(Aa::from_name("msaa"), None);
-        assert_eq!(Aa::default(), Aa::Off);
+        assert_eq!(Aa::default(), Aa::Taa);
     }
 }
