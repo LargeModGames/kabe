@@ -45,6 +45,7 @@ pub const PIECES: [(&str, &[(&str, Piece)]); 3] = [
         &[
             ("Title", Piece::Text("{media.title}")),
             ("Artist", Piece::Text("{media.artist}")),
+            ("Album", Piece::Text("{media.album}")),
             (
                 "Track time",
                 Piece::Text("{media.position} / {media.length}"),
