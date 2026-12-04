@@ -231,7 +231,9 @@ impl App {
             |ui| {
                 let on = Some(usize::from(!covered));
                 let choices = ["Pause", "Keep drawing"];
-                if let Some(choice) = widgets::segments(ui, look, "covered", &choices, on, FIELD) {
+                if let Some(choice) =
+                    widgets::segments(ui, look, "covered", &choices, on, vec2(0.0, FIELD))
+                {
                     self.draft.set_covered(choice == 0);
                     self.changed();
                 }
@@ -244,7 +246,8 @@ impl App {
                 OnBattery::Limit(limit) => (2, Some(limit)),
             };
             let choices = ["Pause", "Keep drawing", "Limit"];
-            let clicked = widgets::segments(ui, look, "battery", &choices, Some(on), FIELD);
+            let clicked =
+                widgets::segments(ui, look, "battery", &choices, Some(on), vec2(0.0, FIELD));
             let typed = self.count_field(ui, look, "battery", limit, "30");
             let thirty = NonZeroU32::new(30).unwrap_or(NonZeroU32::MIN);
             let rule = match (clicked, typed) {

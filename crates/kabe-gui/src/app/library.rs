@@ -171,7 +171,7 @@ impl App {
                 let target = self.target.as_ref();
                 let place = target.and_then(|t| self.view.monitors.iter().position(|m| m == t));
                 let on = Some(place.map_or(0, |place| place + 1));
-                let clicked = widgets::segments(ui, look, "display", &choices, on, 30.0);
+                let clicked = widgets::segments(ui, look, "display", &choices, on, vec2(0.0, 30.0));
                 if let Some(choice) = clicked {
                     self.target = choice
                         .checked_sub(1)

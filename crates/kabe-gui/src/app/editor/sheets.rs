@@ -179,7 +179,11 @@ impl App {
         });
         let names = KINDS.map(|(name, _)| name);
         let on = Some(self.editor.new_value.1);
-        if let Some(kind) = widgets::segments(ui, look, "kind", &names, on, FIELD) {
+        let mut kind = None;
+        labelled(ui, look, "Type of the new value", width, |ui| {
+            kind = widgets::segments(ui, look, "kind", &names, on, vec2(width, FIELD));
+        });
+        if let Some(kind) = kind {
             self.editor.new_value.1 = kind;
         }
         ui.add_space(4.0);
@@ -326,7 +330,7 @@ impl App {
         };
         let mut picked = None;
         labelled(ui, look, "Licence", width, |ui| {
-            chooser(ui, look, "licence", label, width - 8.0, |ui| {
+            chooser(ui, look, ("licence", label, None), width, |ui| {
                 for licence in LICENCES {
                     if ui.selectable_label(licence == now, licence).clicked() {
                         picked = Some(licence);

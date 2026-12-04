@@ -94,16 +94,18 @@ pub fn tab(ui: &mut Ui, look: &Look, text: &str, on: bool, size: f32, dim: bool)
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
 
-/// A row of choices in one frame. The one that is chosen has the inverted fill. The result
-/// is the choice that was clicked.
+/// A row of choices in one frame. The one that is chosen has the inverted fill. The parts
+/// share the room up to the width of `size` in equal parts. The result is the choice that was
+/// clicked.
 pub fn segments(
     ui: &mut Ui,
     look: &Look,
     salt: &str,
     choices: &[&str],
     on: Option<usize>,
-    height: f32,
+    size: Vec2,
 ) -> Option<usize> {
+    let (fill, height) = (size.x, size.y);
     let galleys: Vec<_> = choices
         .iter()
         .enumerate()
@@ -119,6 +121,13 @@ pub fn segments(
         })
         .collect();
     let total: f32 = galleys.iter().map(|(_, width)| width).sum();
+    // The room that is left goes to the parts in equal shares.
+    let extra = ((fill - total) / choices.len() as f32).max(0.0).floor();
+    let galleys: Vec<_> = galleys
+        .into_iter()
+        .map(|(galley, width)| (galley, width + extra))
+        .collect();
+    let total = total + extra * choices.len() as f32;
     let (rect, _) = ui.allocate_exact_size(vec2(total, height), Sense::hover());
     ui.painter().rect_filled(rect, 8.0, look.bg);
     let mut clicked = None;

@@ -1,7 +1,7 @@
 //! The dock of the Editor: the layers of the wallpaper, and the fields of the one that is
 //! chosen.
 
-use eframe::egui::{self, Align, Layout, Rect, Sense, Stroke, Ui, pos2, vec2};
+use eframe::egui::{self, Align, Color32, Layout, Rect, Sense, Stroke, Ui, pos2, vec2};
 use kabe::manifest::{Picture, Text, Value};
 use kabe::text::Align as Side;
 
@@ -37,12 +37,12 @@ pub(super) fn labelled(
     });
 }
 
-/// A menu in the look of a field. `add` puts its choices in.
+/// A menu in the look of a field, with a block of `swatch` before its text. `add` puts its
+/// choices in.
 pub(super) fn chooser(
     ui: &mut Ui,
     look: &Look,
-    salt: &str,
-    now: &str,
+    (salt, now, swatch): (&str, &str, Option<Color32>),
     width: f32,
     add: impl FnOnce(&mut Ui),
 ) {
@@ -58,11 +58,22 @@ pub(super) fn chooser(
             state.bg_fill = look.bg;
         }
         ui.spacing_mut().interact_size.y = FIELD;
-        let text = egui::RichText::new(now).font(mono(12.5)).color(look.fg);
+        // The room of the block is kept with spaces before the text.
+        let now = match swatch {
+            Some(_) => format!("     {now}"),
+            None => now.to_string(),
+        };
+        let text = egui::RichText::new(now).font(plain(TEXT)).color(look.fg);
         let menu = egui::ComboBox::from_id_salt(salt)
             .selected_text(text)
             .width(width);
-        menu.show_ui(ui, add);
+        let response = menu.show_ui(ui, add).response;
+        if let Some(colour) = swatch {
+            let rect = response.rect;
+            let left = rect.left() + ui.spacing().button_padding.x + 1.0;
+            let block = Rect::from_center_size(pos2(left + 6.0, rect.center().y), vec2(12.0, 12.0));
+            widgets::swatch(ui, look, block, colour);
+        }
     });
 }
 
@@ -353,7 +364,8 @@ impl App {
         labelled(ui, look, "Align", width, |ui| {
             let on = SIDES.iter().position(|(_, side)| *side == now);
             let names = ["Left", "Centre", "Right"];
-            if let Some(side) = widgets::segments(ui, look, "align", &names, on, FIELD) {
+            if let Some(side) = widgets::segments(ui, look, "align", &names, on, vec2(width, FIELD))
+            {
                 self.edit(|session| session.set(layer, "align", SIDES[side].0.into()));
             }
         });
@@ -400,7 +412,7 @@ impl App {
                 }
                 let label = if now.is_empty() { "System sans" } else { &now };
                 let salt = format!("{layer:?}.font");
-                chooser(ui, look, &salt, label, half - 8.0, |ui| {
+                chooser(ui, look, (&salt, label, None), half, |ui| {
                     if ui.selectable_label(now.is_empty(), "System sans").clicked() {
                         typed = Some(String::new());
                     }
@@ -437,7 +449,9 @@ impl App {
         labelled(ui, look, "Colour", width, |ui| {
             let salt = format!("{layer:?}.colour");
             let label = if own { "Own colour" } else { now };
-            chooser(ui, look, &salt, label, width - 8.0, |ui| {
+            let block = named.iter().find(|(name, _)| name == now);
+            let block = block.map(|(_, [red, green, blue])| Color32::from_rgb(*red, *green, *blue));
+            chooser(ui, look, (&salt, label, block), width, |ui| {
                 for (name, _) in &named {
                     if ui.selectable_label(name == now, name).clicked() {
                         picked = Some(name.clone());

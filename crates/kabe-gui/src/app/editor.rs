@@ -346,18 +346,25 @@ impl App {
             self.nav(ui, look);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                let Some(name) = name else { return };
                 let ctx = ui.ctx().clone();
-                if widgets::button(ui, look, "Export", false, 0.0).clicked() {
-                    self.pick_package(&ctx, true);
-                }
+                // With no wallpaper open, the start is on the screen and there is nothing
+                // to export.
+                let open = name.is_some();
+                ui.add_enabled_ui(open, |ui| {
+                    if widgets::button(ui, look, "Export", false, 0.0).clicked() {
+                        self.pick_package(&ctx, true);
+                    }
+                });
                 if widgets::button(ui, look, "Open", false, 0.0).clicked() {
                     self.pick_package(&ctx, false);
                 }
-                if widgets::button(ui, look, "New", false, 0.0).clicked() {
-                    self.close_session();
-                    self.apply();
-                }
+                ui.add_enabled_ui(open, |ui| {
+                    if widgets::button(ui, look, "New", false, 0.0).clicked() {
+                        self.close_session();
+                        self.apply();
+                    }
+                });
+                let Some(name) = name else { return };
                 ui.add_space(18.0);
                 let width = ui.available_width() - 24.0;
                 widgets::wide(ui, look, &name, 14.0, 0.1, width);
@@ -800,14 +807,7 @@ impl App {
         let mut picked = None;
         // A still is costly, so one frame draws one at most.
         let mut budget = true;
-        let foot = Rect::from_min_max(pos2(inner.left(), inner.bottom() - 32.0), inner.max);
-        let inner = Rect::from_min_max(inner.min, pos2(inner.right(), foot.top() - 10.0));
         let ctx = ui.ctx().clone();
-        region(ui, foot, Layout::left_to_right(Align::Center), |ui| {
-            if widgets::button(ui, look, "Open a .kabe file", false, 0.0).clicked() {
-                self.pick_package(&ctx, false);
-            }
-        });
         region(ui, inner, Layout::top_down(Align::Min), |ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
             widgets::text(ui, "Your wallpapers", strong(TEXT), look.fg);
@@ -817,8 +817,11 @@ impl App {
                 let note = egui::RichText::new(note).font(plain(12.5)).color(look.dim);
                 ui.add(egui::Label::new(note).wrap());
             }
-            let area = egui::ScrollArea::vertical().auto_shrink(false);
+            // The list scrolls above the button, which stays just under it.
+            let room = ui.available_height() - 52.0;
+            let area = egui::ScrollArea::vertical().max_height(room);
             area.show(ui, |ui| {
+                ui.set_width(ui.available_width());
                 for index in own {
                     let picture = self.still(ui, index, &mut budget);
                     let entry = &self.entries[index];
@@ -847,6 +850,10 @@ impl App {
                     }
                 }
             });
+            ui.add_space(8.0);
+            if widgets::button(ui, look, "Open a .kabe file", false, 0.0).clicked() {
+                self.pick_package(&ctx, false);
+            }
         });
         if let Some(index) = picked {
             self.edit_entry(index);
@@ -912,7 +919,8 @@ impl App {
         region(ui, inner, Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             ui.add_enabled_ui(open, |ui| {
-                if widgets::button(ui, look, "Save", true, 110.0).clicked() {
+                // Save is the primary action while there is something to save.
+                if widgets::button(ui, look, "Save", changed, 110.0).clicked() {
                     self.save();
                 }
                 if widgets::button(ui, look, "Save as", false, 0.0).clicked() {
