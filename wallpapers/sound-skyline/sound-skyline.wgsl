@@ -34,22 +34,24 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
     let size = kabe.area.zw - kabe.area.xy;
     let p = frag_coord - kabe.area.xy;
     let unit = min(size.y, size.x / 1.2);
-    let margin = 0.04 * unit;
-    let span = size.x - 2.0 * margin;
+    let span = size.x - 0.08 * unit;
     // A bar and its gap are 3 percent of the height wide, so a wider screen has more bars.
+    // Both are a whole number of pixels, so every bar has the same sharp edges.
     let count = clamp(round(span / (0.030 * unit)), 16.0, 128.0);
-    let pitch = span / count;
-    let x = (p.x - margin) / pitch;
-    let index = floor(x);
+    let pitch = max(floor(span / count), 2.0);
+    let width = max(round(0.62 * pitch), 1.0);
+    let left = floor(0.5 * (size.x - count * pitch) + 0.5 * (pitch - width));
+    let index = floor((p.x - left) / pitch);
     var col = background;
     if (index >= 0.0 && index < count) {
-        let most = 0.5 * unit;
+        // On a tall screen the bars take more of the width than of the height.
+        let most = min(0.5 * size.y, 0.75 * size.x);
         let h = level(index, count);
         // A bar at rest is a low block.
-        let top = max(most * h, max(2.0, 0.004 * unit));
-        let width = max(round(0.62 * pitch), 1.0);
+        let top = max(most * h, max(2.0, round(0.004 * unit)));
+        let along = p.x - left - index * pitch;
         let up = size.y - p.y;
-        let cover = inside(abs((x - index - 0.5) * pitch) - 0.5 * width) * inside(up - top);
+        let cover = inside(-along) * inside(along - width) * inside(up - top);
         // The upper half of the range is in the accent, so only a loud bar reaches it.
         let ink = mix(foreground, accent, smoothstep(0.42, 0.9, up / most));
         // The row is faint while it rests.

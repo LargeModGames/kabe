@@ -35,8 +35,9 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
     let unit = min(size.y, size.x / 1.2);
     let half = 0.5 * size.x - 0.04 * unit;
     // A bar and its gap are 2.1 percent of the height wide, so a wider screen has more bars.
+    // The step from bar to bar is a whole number of pixels, so every bar looks the same.
     let count = clamp(round(half / (0.021 * unit)), 12.0, 96.0);
-    let pitch = half / count;
+    let pitch = max(floor(half / count), 2.0);
     let x = abs(q.x) / pitch;
     let index = floor(x);
     var col = background;
