@@ -22,12 +22,18 @@ pollster = "1"
 serde = { version = "1", features = ["derive"] }
 # Reads the answers of LRCLIB, the source of the lyrics.
 serde_json = "1"
+# The analysis of the sound the computer plays: levels, spectrum and waveform.
+tidewarp = { version = "0.4.4", default-features = false }
 toml = { version = "1", default-features = false, features = ["std", "serde", "parse"] }
 # Downloads the cover of the playing track on Linux, and its lyrics.
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 wgpu = { version = "=30.0.2", default-features = false, features = ["std", "dx12", "vulkan", "wgsl", "glsl"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# The sound the computer plays: the monitor of the default output, through PulseAudio or
+# pipewire-pulse.
+libpulse-binding = "2"
+libpulse-simple-binding = "2"
 # The playing track of the system, over D-Bus (MPRIS).
 zbus = { version = "6", default-features = false, features = ["default-rt"] }
 # `system` links libwayland-client: Vulkan needs its wl_display and wl_surface pointers.
@@ -37,6 +43,8 @@ smithay-client-toolkit = { version = "0.21", default-features = false, features 
 ] }
 
 [target.'cfg(windows)'.dependencies]
+# The sound the computer plays: a loopback of the default output (WASAPI).
+cpal = "0.18"
 windows = { version = "0.62", features = [
     "Foundation",
     "Foundation_Collections",
