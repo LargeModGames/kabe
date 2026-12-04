@@ -10,7 +10,6 @@ use kabe::manifest::Value;
 use kabe::pause::OnBattery;
 use kabe::render::Area;
 use kabe::settings::Settings;
-use kabe::wallpaper::Wallpaper;
 
 use super::{App, Field, Shown, pixels, rect_at, region};
 use crate::catalog::{self, Source};
@@ -306,20 +305,19 @@ impl App {
     }
 
     /// The still of the wallpaper at this place of the list. It is drawn when it is not
-    /// there or is an old one, and `budget` allows it: one frame draws one still at most.
+    /// there or is an old one, and `budget` allows it: one thread draws one still at a time.
     pub(super) fn still(&mut self, ui: &Ui, index: usize, budget: &mut bool) -> Option<TextureId> {
         let entry = &self.entries[index];
         let size = pixels(ui, TILE);
         let key = self.view.keys[index] ^ (u64::from(size[0]) << 32) ^ u64::from(size[1]);
         if *budget && !self.stills.is_current(&entry.name, key) {
             *budget = false;
-            match Wallpaper::load(entry.folder.clone(), &self.draft.settings().values) {
-                Ok(wallpaper) => self
-                    .stills
-                    .draw(ui.ctx(), &entry.name, key, &wallpaper, size),
-                Err(error) => self.stills.fail(&entry.name, key, error),
+            if !self.stills.busy(ui.ctx()) {
+                let values = self.draft.settings().values.clone();
+                let (name, folder) = (&entry.name, entry.folder.clone());
+                self.stills
+                    .start(ui.ctx(), (name, key), folder, values, size);
             }
-            ui.ctx().request_repaint();
         }
         self.stills.get(&entry.name).map(|picture| picture.id())
     }

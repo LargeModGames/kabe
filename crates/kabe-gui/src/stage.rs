@@ -2,6 +2,8 @@
 
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::path::PathBuf;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, ColorImage, TextureHandle, TextureId, TextureOptions};
@@ -9,6 +11,7 @@ use eframe::egui_wgpu::RenderState;
 use eframe::wgpu;
 use kabe::picture::Picture;
 use kabe::render::{Area, Renderer, STILL_FORMAT};
+use kabe::settings::Values;
 use kabe::shader::{Language, Source, Uniforms, local_date, wrapped_time};
 use kabe::text::Line;
 use kabe::wallpaper::Wallpaper;
@@ -205,10 +208,20 @@ struct Still {
     picture: Result<TextureHandle, String>,
 }
 
+type Drawing = (
+    String,
+    u64,
+    [u32; 2],
+    mpsc::Receiver<Result<Vec<u8>, String>>,
+);
+
 /// The stills of the library, drawn when a tile first needs one.
 pub struct Stills {
     render: RenderState,
     stills: HashMap<String, Still>,
+    /// The still that a thread draws now: its name, its number, its size, and the pixels or
+    /// the error.
+    drawing: Option<Drawing>,
 }
 
 /// A still is drawn with this many pixels for each pixel of its tile, and then made small.
@@ -220,6 +233,7 @@ impl Stills {
         Self {
             render,
             stills: HashMap::new(),
+            drawing: None,
         }
     }
 
@@ -233,31 +247,50 @@ impl Stills {
         self.stills.get(name).is_some_and(|still| still.key == key)
     }
 
-    /// Draws the still of a wallpaper at `size` pixels: its frame after 10 seconds. `key`
-    /// is the number of the caller for this wallpaper with its values.
-    pub fn draw(
-        &mut self,
-        ctx: &egui::Context,
-        name: &str,
-        key: u64,
-        wallpaper: &Wallpaper,
-        size: [u32; 2],
-    ) {
-        let large = size.map(|side| side * OVERSAMPLE);
-        let (device, queue) = (self.render.device.clone(), self.render.queue.clone());
-        let picture = wallpaper.still_on(device, queue, large, 10).map(|pixels| {
-            let small = shrink(&pixels, size, OVERSAMPLE);
-            let image = ColorImage::from_rgba_unmultiplied(size.map(|side| side as usize), &small);
-            ctx.load_texture(name, image, TextureOptions::LINEAR)
-        });
-        self.stills.insert(name.to_string(), Still { key, picture });
+    /// Takes the still that the thread has drawn, if it is done. Gives `true` while a
+    /// thread still draws one.
+    pub fn busy(&mut self, ctx: &egui::Context) -> bool {
+        let Some((name, key, size, done)) = &self.drawing else {
+            return false;
+        };
+        let picture = match done.try_recv() {
+            Ok(drawn) => drawn.map(|small| {
+                let image =
+                    ColorImage::from_rgba_unmultiplied(size.map(|side| side as usize), &small);
+                ctx.load_texture(name, image, TextureOptions::LINEAR)
+            }),
+            Err(mpsc::TryRecvError::Empty) => return true,
+            Err(mpsc::TryRecvError::Disconnected) => Err("the still was not drawn".to_string()),
+        };
+        self.stills
+            .insert(name.clone(), Still { key: *key, picture });
+        self.drawing = None;
+        false
     }
 
-    /// Records that the wallpaper `name` has no still for this number of the caller, so it
-    /// is not tried again for each frame.
-    pub fn fail(&mut self, name: &str, key: u64, error: String) {
-        let picture = Err(error);
-        self.stills.insert(name.to_string(), Still { key, picture });
+    /// Starts a thread that draws the still of the wallpaper in `folder` at `size` pixels:
+    /// its frame after 10 seconds. `key` is the number of the caller for this wallpaper with
+    /// its values. The window goes on drawing meanwhile, since a still can take half a second.
+    pub fn start(
+        &mut self,
+        ctx: &egui::Context,
+        (name, key): (&str, u64),
+        folder: PathBuf,
+        values: Values,
+        size: [u32; 2],
+    ) {
+        let (device, queue) = (self.render.device.clone(), self.render.queue.clone());
+        let (sender, receiver) = mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let large = size.map(|side| side * OVERSAMPLE);
+            let drawn = Wallpaper::load(folder, &values)
+                .and_then(|wallpaper| wallpaper.still_on(device, queue, large, 10))
+                .map(|pixels| shrink(&pixels, size, OVERSAMPLE));
+            let _ = sender.send(drawn);
+            ctx.request_repaint();
+        });
+        self.drawing = Some((name.to_string(), key, size, receiver));
     }
 }
 
