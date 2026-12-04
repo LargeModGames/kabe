@@ -7,6 +7,7 @@ use std::time::Duration;
 use chrono::{Datelike, Timelike};
 use wgpu::naga;
 
+use crate::aa::Aa;
 use crate::picture::Picture;
 use crate::text::Line;
 
@@ -31,12 +32,35 @@ impl Language {
         }
     }
 
-    /// The kabe text before and after the user text.
-    fn frame(self) -> (&'static str, &'static str) {
+    /// The kabe text before the user text.
+    fn prelude(self) -> &'static str {
         match self {
-            Self::Wgsl => (PRELUDE, ""),
-            Self::Glsl => (GLSL_PRELUDE, GLSL_POSTLUDE),
+            Self::Wgsl => PRELUDE,
+            Self::Glsl => GLSL_PRELUDE,
         }
+    }
+
+    /// The kabe text after the user text: the entry point, which draws the points of `aa`
+    /// in each pixel.
+    fn postlude(self, aa: Aa) -> String {
+        let count = match aa {
+            Aa::Ssaa => "4",
+            _ => "1",
+        };
+        // A rotated grid of four points, and eight points of the Halton (2, 3) sequence.
+        let offset = match (self, aa) {
+            (Self::Wgsl, Aa::Ssaa) => "kabe_ssaa[i]",
+            (Self::Wgsl, Aa::Taa) => "kabe_taa[kabe.frame % 8u]",
+            (Self::Glsl, Aa::Ssaa) => "kabe_ssaa[kabe_i]",
+            (Self::Glsl, Aa::Taa) => "kabe_taa[kabe_frame % 8u]",
+            _ => "vec2(0.0)",
+        };
+        match self {
+            Self::Wgsl => WGSL_POSTLUDE,
+            Self::Glsl => GLSL_POSTLUDE,
+        }
+        .replace("COUNT", count)
+        .replace("OFFSET", offset)
     }
 
     fn signature(self) -> &'static str {
@@ -132,10 +156,25 @@ struct Kabe {
 }
 
 @group(0) @binding(0) var<uniform> kabe: Kabe;
+";
 
+/// WGSL text after the user shader: the entry point. `COUNT` is the number of points in
+/// each pixel, and `OFFSET` the offset of one.
+const WGSL_POSTLUDE: &str = "
 @fragment
 fn kabe_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
-    return main_image(pos.xy);
+    var kabe_ssaa = array<vec2<f32>, 4>(
+        vec2(-0.125, -0.375), vec2(0.375, -0.125), vec2(0.125, 0.375), vec2(-0.375, 0.125),
+    );
+    var kabe_taa = array<vec2<f32>, 8>(
+        vec2(0.0, -0.16667), vec2(-0.25, 0.16667), vec2(0.25, -0.38889), vec2(-0.375, -0.05556),
+        vec2(0.125, 0.27778), vec2(-0.125, -0.27778), vec2(0.375, 0.05556), vec2(-0.4375, 0.38889),
+    );
+    var sum = vec4<f32>(0.0);
+    for (var i = 0; i < COUNT; i++) {
+        sum += main_image(pos.xy + OFFSET);
+    }
+    return sum / f32(COUNT);
 }
 ";
 
@@ -162,10 +201,17 @@ vec4 iDate;
 vec4 iArea;
 ";
 
-/// GLSL text after the user shader. Shadertoy has its origin at the bottom left and
-/// draws each pixel opaque.
+/// GLSL text after the user shader, as [`WGSL_POSTLUDE`]. Shadertoy has its origin at the
+/// bottom left and draws each pixel opaque.
 const GLSL_POSTLUDE: &str = "
 void main() {
+    vec2 kabe_ssaa[4] = vec2[4](
+        vec2(-0.125, -0.375), vec2(0.375, -0.125), vec2(0.125, 0.375), vec2(-0.375, 0.125)
+    );
+    vec2 kabe_taa[8] = vec2[8](
+        vec2(0.0, -0.16667), vec2(-0.25, 0.16667), vec2(0.25, -0.38889), vec2(-0.375, -0.05556),
+        vec2(0.125, 0.27778), vec2(-0.125, -0.27778), vec2(0.375, 0.05556), vec2(-0.4375, 0.38889)
+    );
     iResolution = vec3(kabe_resolution, 1.0);
     iTime = kabe_time;
     iTimeDelta = kabe_delta;
@@ -173,9 +219,14 @@ void main() {
     iMouse = vec4(kabe_mouse.x, kabe_resolution.y - kabe_mouse.y, 0.0, 0.0);
     iDate = vec4(kabe_date.x, kabe_date.y - 1.0, kabe_date.zw);
     iArea = vec4(kabe_area.x, kabe_resolution.y - kabe_area.w, kabe_area.z, kabe_resolution.y - kabe_area.y);
-    vec4 kabe_out = vec4(0.0);
-    mainImage(kabe_out, vec2(gl_FragCoord.x, kabe_resolution.y - gl_FragCoord.y));
-    kabe_color = vec4(kabe_out.rgb, 1.0);
+    vec2 kabe_at = vec2(gl_FragCoord.x, kabe_resolution.y - gl_FragCoord.y);
+    vec3 kabe_sum = vec3(0.0);
+    for (int kabe_i = 0; kabe_i < COUNT; kabe_i++) {
+        vec4 kabe_out = vec4(0.0);
+        mainImage(kabe_out, kabe_at + OFFSET);
+        kabe_sum += kabe_out.rgb;
+    }
+    kabe_color = vec4(kabe_sum / float(COUNT), 1.0);
 }
 ";
 
@@ -247,11 +298,11 @@ impl fmt::Display for ShaderError {
 
 impl std::error::Error for ShaderError {}
 
-/// Puts the kabe text of its language around the user wallpaper shader text.
+/// Puts the kabe text of its language around the user wallpaper shader text. The entry
+/// point draws the points of `aa` in each pixel.
 #[must_use]
-pub fn build(source: Source<'_>) -> String {
-    let (prelude, postlude) = source.language.frame();
-    let mut text = String::from(prelude);
+pub fn build(source: Source<'_>, aa: Aa) -> String {
+    let mut text = String::from(source.language.prelude());
     for (name, value) in source.defines {
         let _ = match source.language {
             Language::Wgsl => writeln!(text, "const {name} = {value};"),
@@ -265,7 +316,7 @@ pub fn build(source: Source<'_>) -> String {
             let _ = write!(text, "\n#undef {name}");
         }
     }
-    text.push_str(postlude);
+    text.push_str(&source.language.postlude(aa));
     text
 }
 
@@ -292,8 +343,8 @@ pub fn pack_uniforms(uniforms: &Uniforms, media: [f32; 4], area: [f32; 4]) -> [u
 /// Parses and validates a wallpaper shader with naga, reporting user line numbers.
 pub fn validate(source: Source<'_>) -> Result<(), ShaderError> {
     let language = source.language;
-    let combined = build(source);
-    let prelude_lines = line_breaks(language.frame().0);
+    let combined = build(source, Aa::Off);
+    let prelude_lines = line_breaks(language.prelude());
     let before = prelude_lines + source.defines.len() as u32;
     let user_lines = before + 1..=before + 1 + line_breaks(source.text);
     let user_loc = |span: naga::Span| {
@@ -721,15 +772,39 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
                 .unwrap()
         }
         let wgsl = "fn main_image(p: vec2<f32>) -> vec4<f32> { return vec4<f32>(p, 0.0, 1.0); }";
-        let wgsl = naga::front::wgsl::parse_str(&build(Source::wgsl(wgsl))).unwrap();
+        let wgsl = naga::front::wgsl::parse_str(&build(Source::wgsl(wgsl), Aa::Off)).unwrap();
         let glsl = naga::front::glsl::Frontend::default()
             .parse(
                 &naga::ShaderStage::Fragment.into(),
-                &build(Source::glsl(GLSL_VALID)),
+                &build(Source::glsl(GLSL_VALID), Aa::Off),
             )
             .unwrap();
         let expected = (vec![0, 8, 16, 20, 24, 32, 48, 64], UNIFORM_SIZE as u32);
         assert_eq!(kabe_layout(&wgsl), expected);
         assert_eq!(kabe_layout(&glsl), expected);
+    }
+
+    #[test]
+    fn the_entry_point_of_each_anti_aliasing_method_is_valid() {
+        let wgsl = "fn main_image(p: vec2<f32>) -> vec4<f32> { return vec4<f32>(p, 0.0, 1.0); }";
+        for aa in Aa::ALL {
+            let modules = [
+                naga::front::wgsl::parse_str(&build(Source::wgsl(wgsl), aa)).unwrap(),
+                naga::front::glsl::Frontend::default()
+                    .parse(
+                        &naga::ShaderStage::Fragment.into(),
+                        &build(Source::glsl(GLSL_VALID), aa),
+                    )
+                    .unwrap(),
+            ];
+            for module in modules {
+                naga::valid::Validator::new(
+                    naga::valid::ValidationFlags::all(),
+                    naga::valid::Capabilities::empty(),
+                )
+                .validate(&module)
+                .unwrap_or_else(|e| panic!("{aa:?}: {e:?}"));
+            }
+        }
     }
 }

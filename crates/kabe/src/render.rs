@@ -4,6 +4,7 @@ use std::fmt;
 use std::num::NonZeroU64;
 use std::sync::Arc;
 
+use crate::aa::{self, Aa, Post};
 use crate::lyrics;
 use crate::media::{self, Cover};
 use crate::picture::{self, Picture};
@@ -111,6 +112,9 @@ pub struct Renderer {
     area: Area,
     /// The area of the last frame in its pixels.
     drawn: [f32; 4],
+    aa: Aa,
+    /// The passes after the shader of `aa`. Off and SSAA have none.
+    post: Option<Post>,
 }
 
 /// The part of the picture that no bar of the system covers, such as the taskbar: left, top,
@@ -176,6 +180,17 @@ impl Renderer {
         format: wgpu::TextureFormat,
         source: Source<'_>,
     ) -> Result<Self, RenderError> {
+        Self::with_aa(device, queue, format, source, Aa::Off)
+    }
+
+    /// Builds a renderer as [`Renderer::new`] that smooths its picture with `aa`.
+    pub fn with_aa(
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        format: wgpu::TextureFormat,
+        source: Source<'_>,
+        aa: Aa,
+    ) -> Result<Self, RenderError> {
         shader::validate(source)?;
 
         let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -210,7 +225,8 @@ impl Renderer {
             bind_group_layouts: &[Some(&bind_group_layout)],
             immediate_size: 0,
         });
-        let pipeline = create_pipeline(&device, &pipeline_layout, format, source)?;
+        let pipeline = create_pipeline(&device, &pipeline_layout, format, source, aa)?;
+        let post = Post::new(&device, &queue, format, aa);
 
         let mut renderer = Self {
             device,
@@ -227,6 +243,8 @@ impl Renderer {
             picture_layer: None,
             area: Area::WHOLE,
             drawn: [0.0; 4],
+            aa,
+            post,
         };
         renderer.set_lines(source.lines);
         renderer.set_pictures(source.pictures);
@@ -281,11 +299,34 @@ impl Renderer {
     /// Replaces the active wallpaper shader after validating the new source.
     pub fn set_shader(&mut self, source: Source<'_>) -> Result<(), RenderError> {
         shader::validate(source)?;
-        self.pipeline = create_pipeline(&self.device, &self.pipeline_layout, self.format, source)?;
+        self.pipeline = create_pipeline(
+            &self.device,
+            &self.pipeline_layout,
+            self.format,
+            source,
+            self.aa,
+        )?;
+        if let Some(post) = &mut self.post {
+            post.reset();
+        }
         self.media = reads_media(source);
         self.set_lines(source.lines);
         self.set_pictures(source.pictures);
         Ok(())
+    }
+
+    /// Smooths the picture with `aa` from the next frame on. SSAA and TAA change the entry
+    /// point of the shader, so the answer says if it must be set again with
+    /// [`Renderer::set_shader`].
+    pub fn set_aa(&mut self, aa: Aa) -> bool {
+        if aa == self.aa {
+            return false;
+        }
+        let entry = |aa| matches!(aa, Aa::Ssaa | Aa::Taa).then_some(aa);
+        let again = entry(aa) != entry(self.aa);
+        self.post = Post::new(&self.device, &self.queue, self.format, aa);
+        self.aa = aa;
+        again
     }
 
     /// Sets the part of the picture that no bar of the system covers. Text, pictures and
@@ -367,39 +408,45 @@ impl Renderer {
         }
 
         let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+        // With passes after the shader, the shader draws into a texture of theirs.
+        let scene = match &mut self.post {
+            Some(post) => post.scene(&self.device, size),
+            None => view.clone(),
+        };
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("kabe-frame"),
             });
         {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("kabe-pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
+            let clear = wgpu::LoadOp::Clear(wgpu::Color::BLACK);
+            let mut pass = aa::begin(&mut encoder, &[&scene], clear);
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.bind_group, &[]);
             pass.draw(0..3, 0..1);
-            if let Some(layer) = &self.picture_layer {
-                layer.draw(&mut pass);
-            }
-            if let Some(layer) = &self.layer {
-                layer.draw(&mut pass).map_err(RenderError::Pipeline)?;
+            if self.post.is_none() {
+                self.draw_layers(&mut pass)?;
             }
         }
+        if let Some(post) = &mut self.post {
+            post.encode(&self.queue, &mut encoder, &view);
+        }
+        // Text and pictures stay sharp: they come after the smoothing.
+        if self.post.is_some() && (self.layer.is_some() || self.picture_layer.is_some()) {
+            let mut pass = aa::begin(&mut encoder, &[&view], wgpu::LoadOp::Load);
+            self.draw_layers(&mut pass)?;
+        }
         self.queue.submit([encoder.finish()]);
+        Ok(())
+    }
+
+    fn draw_layers(&self, pass: &mut wgpu::RenderPass<'_>) -> Result<(), RenderError> {
+        if let Some(layer) = &self.picture_layer {
+            layer.draw(pass);
+        }
+        if let Some(layer) = &self.layer {
+            layer.draw(pass).map_err(RenderError::Pipeline)?;
+        }
         Ok(())
     }
 
@@ -519,8 +566,9 @@ fn create_pipeline(
     layout: &wgpu::PipelineLayout,
     format: wgpu::TextureFormat,
     source: Source<'_>,
+    aa: Aa,
 ) -> Result<wgpu::RenderPipeline, RenderError> {
-    let text = shader::build(source).into();
+    let text = shader::build(source, aa).into();
     let oom_scope = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
     let internal_scope = device.push_error_scope(wgpu::ErrorFilter::Internal);
     let validation_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -680,6 +728,43 @@ mod tests {
                 gpu.device.limits().max_texture_dimension_2d
             ))
         );
+    }
+
+    #[test]
+    fn each_anti_aliasing_method_smooths_a_hard_edge() {
+        let Some(gpu) = shared_gpu() else {
+            eprintln!("skipping GPU anti-aliasing test: no compatible adapter found");
+            return;
+        };
+        let source = "fn main_image(p: vec2<f32>) -> vec4<f32> { \
+                      let c = f32(p.y > 0.3 * p.x + 10.0); return vec4<f32>(c, c, c, 1.0); }";
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        for aa in Aa::ALL {
+            let mut renderer = Renderer::with_aa(
+                gpu.device.clone(),
+                gpu.queue.clone(),
+                format,
+                Source::wgsl(source),
+                aa,
+            )
+            .unwrap();
+            let texture = create_offscreen_texture(&gpu.device, 48, 32, format);
+            // TAA needs a few frames to blend.
+            for frame in 0..8 {
+                let uniforms = Uniforms {
+                    resolution: [48.0, 32.0],
+                    mouse: [0.0, 0.0],
+                    time: 0.0,
+                    delta: 0.0,
+                    frame,
+                    date: [0.0; 4],
+                };
+                renderer.render(&texture, &uniforms).unwrap();
+            }
+            let pixels = read_rgba8_pixels(&gpu.device, &gpu.queue, &texture);
+            let grey = pixels.iter().filter(|p| (8..248).contains(&p[0])).count();
+            assert_eq!(grey == 0, aa == Aa::Off, "{aa:?}: {grey} grey pixels");
+        }
     }
 
     #[test]
