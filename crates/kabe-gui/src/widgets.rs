@@ -54,19 +54,21 @@ pub fn text(ui: &mut Ui, text: &str, font: FontId, color: Color32) -> Response {
 }
 
 /// A name in wide capitals, with `spacing` of the text size between two letters. It gets
-/// smaller when it does not fit `width`.
+/// smaller when it does not fit `width`, down to half its size, and then takes more lines.
 pub fn wide(ui: &mut Ui, look: &Look, name: &str, size: f32, spacing: f32, width: f32) -> Response {
-    let job = |size: f32| {
+    let job = |size: f32, wrap: f32| {
         let format = TextFormat {
             extra_letter_spacing: size * spacing,
             ..TextFormat::simple(FontId::new(size, FontFamily::Name(WIDE.into())), look.fg)
         };
-        LayoutJob::single_section(name.to_uppercase(), format)
+        let mut job = LayoutJob::single_section(name.to_uppercase(), format);
+        job.wrap.max_width = wrap;
+        job
     };
-    let mut galley = ui.painter().layout_job(job(size));
+    let mut galley = ui.painter().layout_job(job(size, f32::INFINITY));
     if galley.size().x > width {
         let fitted = (size * width / galley.size().x).max(size * 0.5);
-        galley = ui.painter().layout_job(job(fitted));
+        galley = ui.painter().layout_job(job(fitted, width));
     }
     let (rect, response) = ui.allocate_exact_size(galley.size(), Sense::hover());
     ui.painter().galley(rect.min, galley, look.fg);
