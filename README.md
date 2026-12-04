@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/icon/kabe-lockup.svg">
+    <img src="assets/icon/kabe-lockup-light.svg" alt="The kabe mark: the kanji for wall on a tile of dark glass, beside the name KABE" height="96">
+  </picture>
+</p>
+
 # kabe
 
 Live shader wallpapers for Windows and Linux. *Kabe* (壁) is Japanese for "wall".
