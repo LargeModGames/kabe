@@ -1,0 +1,20 @@
+name = "Vesper: Iridescent Forms"
+author = "LargeModGames"
+license = "GPL-3.0-or-later"
+shader = "vesper.glsl"
+
+[define]
+# The colours of the theme: the dark around the ribbon, its key light and its cold light.
+background = "#1f2534"
+foreground = "#fff6e6"
+accent = "#9ed9ff"
+# How fast the ribbon turns. At 6 it goes through its loop once in two minutes.
+speed = 6.0
+# Two more lights of the ribbon, in linear light.
+rose = "#ff5999"
+gold = "#ffba61"
+# How bright the seams along the edges are.
+glow = 1.0
+contrast = 1.0
+# How far the ribbon turns towards the pointer.
+parallax = 0.35
