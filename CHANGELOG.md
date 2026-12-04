@@ -92,6 +92,8 @@
 - `kabe.level` gives a shader the loudness of the left and of the right channel, as the
   needles of two VU meters. A still of a wallpaper with `audio = true` draws a test sound
   that kabe makes itself, so it shows what the wallpaper does with sound.
+- The waveform that a shader reads starts where the sound rises through zero, so a drawn
+  wave stands still, and it fills the range at any volume.
 
 ### Changed
 

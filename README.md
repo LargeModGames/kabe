@@ -412,7 +412,9 @@ rises and falls with the weight of a needle, 0 is silence, 1 is 0 VU, and the lo
 the last seconds sits 3 dB under that at any volume. A needle stops at 2.
 
 The texture has the layout of Shadertoy's sound input: row 0 is the spectrum from 20 Hz to
-20 kHz on a log scale, row 1 the newest waveform with 0.5 for zero. Read it with
+20 kHz on a log scale, row 1 the newest waveform with 0.5 for zero. The waveform starts
+where the sound rises through zero, so a drawn wave stands still, and it is scaled to
+fill the range at any volume. Read the texture with
 `textureSampleLevel(kabe_audio_texture, kabe_audio_sampler, vec2(x, 0.25), 0.0)` for the
 spectrum, and `y = 0.75` for the waveform. A GLSL shader reads the same values as
 `kabe_audio`, `kabe_audio_att` and `kabe_level`, and the texture as `iChannel0`. A still

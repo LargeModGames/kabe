@@ -19,7 +19,8 @@ pub struct Frame {
     /// Then the loudness of the left and of the right channel, as the needle of a VU meter.
     pub levels: [f32; 10],
     /// The audio texture, two rows of [`BINS`] bytes: the spectrum from 20 Hz to 20 kHz on a
-    /// log scale, then the newest waveform with 128 for zero, as on Shadertoy.
+    /// log scale, then the newest waveform with 128 for zero, as on Shadertoy. The waveform
+    /// starts where the sound rises through zero, and fills the range at any volume.
     pub texture: Vec<u8>,
 }
 
@@ -116,15 +117,20 @@ impl Analysis {
             self.meter.needles[0],
             self.meter.needles[1],
         ];
-        let mut wave = vec![0.0; BINS as usize];
+        let mut wave = vec![0.0; 2 * BINS as usize];
         self.audio.waveform(0, &mut wave);
+        // The row starts where the sound rises through zero, so a drawn wave stands still.
+        let rises = |pair: &[f32]| pair[0] < 0.0 && pair[1] >= 0.0;
+        let start = wave[..=BINS as usize].windows(2).position(rises);
+        let wave = &wave[start.map_or(BINS as usize, |at| at + 1)..][..BINS as usize];
+        let gain = self.meter.usual.map_or(1.0, |usual| Meter::WAVE / usual);
         let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
         let texture = self
             .smoothing
             .values()
             .iter()
             .map(|&v| byte(v))
-            .chain(wave.iter().map(|&s| byte(s * 0.5 + 0.5)))
+            .chain(wave.iter().map(|&s| byte(gain * s * 0.5 + 0.5)))
             .collect();
         Frame { levels, texture }
     }
@@ -150,6 +156,9 @@ impl Meter {
     const SILENCE: f32 = 1e-4;
     /// The end of the scale: a needle stops here.
     const MOST: f32 = 2.0;
+    /// The waveform is scaled so that the loudness of the last seconds is this share of
+    /// the way from zero to the edge. Then the loud moments of music just reach the edge.
+    const WAVE: f32 = 0.25;
 
     fn step(&mut self, data: &[f32], channels: u8, dt: f32) {
         let width = usize::from(channels.max(1));
@@ -548,8 +557,16 @@ mod tests {
         assert_eq!(frame.texture.len(), 2 * BINS as usize);
         // The loudest bin sits at 0.7 of the range, under tidewarp's headroom.
         assert!(frame.texture[..BINS as usize].iter().any(|&b| b > 150));
+        // The wave of a steady tone has the same height at any volume, and starts at zero
+        // on its way up.
         let wave = &frame.texture[BINS as usize..];
-        assert!(wave.iter().any(|&b| b > 180) && wave.iter().any(|&b| b < 76));
+        assert_eq!(wave.iter().max(), Some(&173));
+        assert_eq!(wave.iter().min(), Some(&82));
+        assert!(
+            (128..=134).contains(&wave[0]) && wave[8] > wave[0],
+            "{:?}",
+            &wave[..9]
+        );
         assert!(frame.levels[1] > 0.5, "mid {}", frame.levels[1]);
         // A steady tone is the loudness of the last seconds: 3 dB under 0 VU on both needles.
         assert!(
