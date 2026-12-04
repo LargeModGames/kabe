@@ -41,7 +41,8 @@ Arch).
 On Windows 11 (24H2 or newer), or on a Wayland compositor with `wlr-layer-shell`:
 
 ```
-kabe run [wallpaper] [--fps N] [--scale N] [--covered RULE] [--battery RULE] [--config FILE]
+kabe run [wallpaper] [--fps N] [--scale N] [--aa METHOD] [--covered RULE] [--battery RULE]
+         [--config FILE]
 ```
 
 A wallpaper is a shader file, a wallpaper folder or the name of a wallpaper of the library
@@ -58,6 +59,17 @@ less: at 50 the graphics card draws a quarter of the pixels. On Windows this nee
 (the default), and on Wayland the compositor needs `wp_viewporter`. Without them kabe
 says so and draws at the full size. A shader gets the size of the smaller picture as its
 resolution.
+
+`--aa METHOD` smooths the jagged edges of the shader (anti-aliasing). Text and pictures
+over the shader are not touched. The methods:
+
+| Method | What it does | Cost |
+|---|---|---|
+| `off` | nothing (the default) | none |
+| `fxaa` | one pass that softens the edges it finds; fine lines can still shimmer | very low |
+| `smaa` | three passes that follow the shapes of the edges; fine lines can still shimmer | low |
+| `ssaa` | the shader draws four points in each pixel: the smoothest picture | four times the shader |
+| `taa` | the shader draws at a moving point in each pixel, and the frames are blended | low; a short trail behind fast motion |
 
 On Wayland:
 
@@ -96,6 +108,7 @@ shader = "survey-massif"   # a name of the library, or a path from the folder of
 # shader = 'C:\wallpapers\star.glsl'   # a path with backslashes needs single quotes
 fps = 60
 scale = 100            # the picture size in percent, from 1 to 100
+aa = "off"             # or "fxaa", "smaa", "ssaa", "taa"
 covered = "pause"      # or "draw"
 battery = "pause"      # or "draw", or a number: the frame limit on battery power
 ```
@@ -103,18 +116,20 @@ battery = "pause"      # or "draw", or a number: the frame limit on battery powe
 Each key is optional, and an option of the command line wins over the file. With `shader`
 in the file, `kabe run` needs no argument.
 
-A table `[monitor.NAME]` gives one monitor its own wallpaper and frame limit:
+A table `[monitor.NAME]` gives one monitor its own wallpaper, frame limit and
+anti-aliasing:
 
 ```toml
 [monitor.DISPLAY2]
 shader = "calm.wgsl"
 fps = 30
+aa = "taa"
 ```
 
 NAME is the name that the system gives the monitor, such as `DISPLAY1` on Windows and
 `eDP-1` on Wayland. The end line of a run and `kabe status` show the names. A monitor with
-no table draws the main wallpaper. A wallpaper or `--fps` on the command line holds for
-each monitor.
+no table draws the main wallpaper. A wallpaper, `--fps` or `--aa` on the command line
+holds for each monitor.
 
 The table `[values]` gives values to the wallpapers, in place of the `[define]` values of
 their `wallpaper.toml` (see "Wallpaper folders"). A wallpaper takes each value whose name
@@ -159,7 +174,7 @@ kabe restore
 - `kabe set` draws another wallpaper, on each monitor or with `--monitor` on one. A
   wallpaper with an error leaves the old one in place. The settings file does not change.
 - `kabe reload` makes the run read its settings file again. The run takes what differs:
-  the wallpapers, their values, the frame limits and the pause rules. With `--config FILE`
+  the wallpapers, their values, the frame limits, the anti-aliasing and the pause rules. With `--config FILE`
   the run reads that file in place of its own, and the next plain `kabe reload` goes back
   to its own file. A file with an error changes nothing. An option that the run got on its
   command line still wins over the file. A new render scale needs a new run.
@@ -421,10 +436,10 @@ without it.
   holds the monitor, as on battery power, the desktop shows one new picture for each
   change and then stands still: the column says "Paused by a rule", and the picture in
   the window moves on.
-- **Settings.** The frame limit, the render scale, the pause rules, the palette (the
-  table `[values]`), the frame limit of each monitor, the start at login, and the folders
-  of kabe. The window takes its own colours from the palette. A new render scale needs a
-  new run.
+- **Settings.** The frame limit, the render scale, the anti-aliasing, the pause rules, the
+  palette (the table `[values]`), the frame limit and the anti-aliasing of each monitor,
+  the start at login, and the folders of kabe. The window takes its own colours from the
+  palette. A new render scale needs a new run.
 - **Editor.** One wallpaper, with its picture large and a dock beside it. "Edit" in the
   Library opens the wallpaper of the chosen display. A wallpaper that came with kabe opens
   as a copy in your own wallpaper folder. With no wallpaper open, the Editor has three
@@ -490,3 +505,7 @@ kabe's own and have the license of kabe.
 The window draws its wide capitals in the font "Syncopate" by Astigmatic, which is in
 `crates/kabe-gui/fonts` and in the program `kabe-gui`. It is under the Apache License,
 Version 2.0 ([crates/kabe-gui/fonts/LICENSE.txt](crates/kabe-gui/fonts/LICENSE.txt)).
+
+SMAA in `kabe` is a port of SMAA by Jorge Jimenez and others, with its two lookup
+textures in `crates/kabe/smaa`. It is under the MIT license
+([crates/kabe/smaa/LICENSE.txt](crates/kabe/smaa/LICENSE.txt)).
