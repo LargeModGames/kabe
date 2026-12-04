@@ -89,6 +89,9 @@
 - A wallpaper with `audio = true` reacts to the sound the computer plays: `kabe.audio`
   and `kabe.audio_att` (bass, mid, treble, mean), and a 512x2 spectrum and waveform
   texture that GLSL reads as `iChannel0`. kabe listens only while such a wallpaper draws.
+- `kabe.level` gives a shader the loudness of the left and of the right channel, as the
+  needles of two VU meters. A still of a wallpaper with `audio = true` draws a test sound
+  that kabe makes itself, so it shows what the wallpaper does with sound.
 
 ### Changed
 

@@ -379,6 +379,7 @@ A WGSL wallpaper shader defines `main_image`. It reads the uniform block `kabe`:
 //                             right, bottom, with the origin at the top left
 // kabe.audio: vec4<f32>       the sound: bass, mid, treble and their mean
 // kabe.audio_att: vec4<f32>   the same four, smoothed
+// kabe.level: vec2<f32>       the loudness of the left and of the right channel
 // kabe_audio_texture          spectrum (row 0) and waveform (row 1), 512x2
 // kabe_audio_sampler          a linear sampler for it
 
@@ -405,13 +406,19 @@ drawn, and stops a second or two after the last frame. Other wallpapers read sil
 `kabe.audio` has the bass (20 to 250 Hz), the mid (250 Hz to 4 kHz), the treble (4 to 16
 kHz) and their mean, as MilkDrop gives them: each against its own average of the last
 seconds, so 1 is normal loudness at any volume, 0 is silence, and a hit after a quiet part
-goes far above 1. `kabe.audio_att` rises as fast and falls slower. The texture has the
-layout of Shadertoy's sound input: row 0 is the spectrum from 20 Hz to 20 kHz on a log
-scale, row 1 the newest waveform with 0.5 for zero. Read it with
+goes far above 1. `kabe.audio_att` rises as fast and falls slower. `kabe.level` has the
+loudness of the left and of the right channel as the needle of a VU meter shows it: it
+rises and falls with the weight of a needle, 0 is silence, 1 is 0 VU, and the loudness of
+the last seconds sits 3 dB under that at any volume. A needle stops at 2.
+
+The texture has the layout of Shadertoy's sound input: row 0 is the spectrum from 20 Hz to
+20 kHz on a log scale, row 1 the newest waveform with 0.5 for zero. Read it with
 `textureSampleLevel(kabe_audio_texture, kabe_audio_sampler, vec2(x, 0.25), 0.0)` for the
 spectrum, and `y = 0.75` for the waveform. A GLSL shader reads the same values as
-`kabe_audio` and `kabe_audio_att`, and the texture as `iChannel0`. A still and `kabe shot`
-draw silence.
+`kabe_audio`, `kabe_audio_att` and `kabe_level`, and the texture as `iChannel0`. A still
+(`kabe shot`, a picture in the window) draws a test sound that kabe makes itself: a beat
+with a bass line and a melody, the same at the same time, so a still shows what the
+wallpaper does with sound.
 
 ### GLSL in the Shadertoy form
 

@@ -428,20 +428,28 @@ impl Renderer {
         target: &wgpu::Texture,
         uniforms: &Uniforms,
     ) -> Result<(), RenderError> {
-        let cover = if self.pictures.is_empty() {
+        let cover = self.cover();
+        let sound = self.audio.then(audio::now);
+        self.render_with(target, uniforms, cover, sound.as_deref())
+    }
+
+    /// The cover of the playing track, for a wallpaper that shows it.
+    fn cover(&self) -> Option<Arc<Cover>> {
+        if self.pictures.is_empty() {
             None
         } else {
             media::cover()
-        };
-        self.render_with(target, uniforms, cover)
+        }
     }
 
-    /// Draws one frame with `cover` as the cover of the playing track.
+    /// Draws one frame with `cover` as the cover of the playing track and `sound` as the
+    /// sound that the shader reads.
     fn render_with(
         &mut self,
         target: &wgpu::Texture,
         uniforms: &Uniforms,
         cover: Option<Arc<Cover>>,
+        sound: Option<&audio::Frame>,
     ) -> Result<(), RenderError> {
         if target.format() != self.format {
             return Err(RenderError::FormatMismatch {
@@ -457,13 +465,10 @@ impl Renderer {
         let size = [target.width(), target.height()];
         let area = self.area.pixels(size);
         self.drawn = area;
-        let levels = if self.audio {
-            let sound = audio::now();
-            write_audio(&self.queue, &self.audio_texture, &sound);
+        let levels = sound.map_or([0.0; 10], |sound| {
+            write_audio(&self.queue, &self.audio_texture, sound);
             sound.levels
-        } else {
-            [0.0; 8]
-        };
+        });
         let bytes = shader::pack_uniforms(uniforms, media, area, levels);
         self.queue.write_buffer(&self.uniform_buffer, 0, &bytes);
         if let Some(layer) = &mut self.picture_layer {
@@ -535,15 +540,12 @@ impl Renderer {
         let internal_scope = self.device.push_error_scope(wgpu::ErrorFilter::Internal);
         let validation_scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let texture = offscreen(&self.device, size, self.format);
-        // A still draws silence, and never starts the capture.
-        let audio = std::mem::replace(&mut self.audio, false);
-        if audio {
-            write_audio(&self.queue, &self.audio_texture, &audio::Frame::silent());
-        }
+        let cover = self.cover();
+        // A still draws the test sound, and never starts the capture.
+        let sound = self.audio.then(|| audio::test(uniforms.time));
         let pixels = self
-            .render(&texture, uniforms)
+            .render_with(&texture, uniforms, cover, sound.as_ref())
             .and_then(|()| read_pixels(&self.device, &self.queue, &texture));
-        self.audio = audio;
         let validation_err = pollster::block_on(validation_scope.pop());
         let internal_err = pollster::block_on(internal_scope.pop());
         let oom_err = pollster::block_on(oom_scope.pop());
@@ -1310,7 +1312,9 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         });
         let texture = create_offscreen_texture(&gpu.device, 32, 16, format);
         let mut draw = |cover| {
-            renderer.render_with(&texture, &uniforms, cover).unwrap();
+            renderer
+                .render_with(&texture, &uniforms, cover, None)
+                .unwrap();
             read_rgba8_pixels(&gpu.device, &gpu.queue, &texture)
         };
         let pixels = draw(Some(cover));

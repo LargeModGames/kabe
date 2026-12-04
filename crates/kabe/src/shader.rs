@@ -134,7 +134,7 @@ impl<'a> Source<'a> {
 }
 
 /// Byte size of the packed `struct Kabe` uniform buffer.
-pub const UNIFORM_SIZE: usize = 112;
+pub const UNIFORM_SIZE: usize = 128;
 
 /// Vertex entry point name defined in [`VERTEX_WGSL`].
 pub const VERTEX_ENTRY: &str = "kabe_vs";
@@ -161,6 +161,7 @@ struct Kabe {
     area: vec4<f32>,
     audio: vec4<f32>,
     audio_att: vec4<f32>,
+    level: vec2<f32>,
 }
 
 @group(0) @binding(0) var<uniform> kabe: Kabe;
@@ -202,6 +203,7 @@ layout(set = 0, binding = 0) uniform Kabe {
     vec4 kabe_area;
     vec4 kabe_audio;
     vec4 kabe_audio_att;
+    vec2 kabe_level;
 };
 layout(set = 0, binding = 1) uniform texture2D kabe_audio_texture;
 layout(set = 0, binding = 2) uniform sampler kabe_audio_sampler;
@@ -344,7 +346,7 @@ pub fn pack_uniforms(
     uniforms: &Uniforms,
     media: [f32; 4],
     area: [f32; 4],
-    audio: [f32; 8],
+    audio: [f32; 10],
 ) -> [u8; UNIFORM_SIZE] {
     let mut bytes = [0u8; UNIFORM_SIZE];
     bytes[0..4].copy_from_slice(&uniforms.resolution[0].to_le_bytes());
@@ -513,7 +515,7 @@ mod tests {
             &uniforms,
             [61.5, 366.0, 1.0, 1.0],
             [0.0, 35.0, 1920.0, 1080.0],
-            [1.5, 1.0, 0.5, 1.0, 1.25, 1.0, 0.75, 1.0],
+            [1.5, 1.0, 0.5, 1.0, 1.25, 1.0, 0.75, 1.0, 0.7, 0.9],
         );
         let mut expected = [0u8; UNIFORM_SIZE];
         expected[0..4].copy_from_slice(&1920.0_f32.to_le_bytes());
@@ -536,7 +538,7 @@ mod tests {
         expected[68..72].copy_from_slice(&35.0_f32.to_le_bytes());
         expected[72..76].copy_from_slice(&1920.0_f32.to_le_bytes());
         expected[76..80].copy_from_slice(&1080.0_f32.to_le_bytes());
-        for (i, v) in [1.5_f32, 1.0, 0.5, 1.0, 1.25, 1.0, 0.75, 1.0]
+        for (i, v) in [1.5_f32, 1.0, 0.5, 1.0, 1.25, 1.0, 0.75, 1.0, 0.7, 0.9]
             .iter()
             .enumerate()
         {
@@ -549,12 +551,12 @@ mod tests {
     fn shaders_read_the_sound_in_both_languages() {
         let wgsl = "fn main_image(pos: vec2<f32>) -> vec4<f32> {
     let bin = textureSampleLevel(kabe_audio_texture, kabe_audio_sampler, vec2(0.1, 0.25), 0.0).r;
-    return vec4(kabe.audio.x * bin, kabe.audio_att.w, 0.0, 1.0);
+    return vec4(kabe.audio.x * bin, kabe.audio_att.w, kabe.level.y, 1.0);
 }";
         let glsl = "void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     float bin = texture(iChannel0, vec2(fragCoord.x / iResolution.x, 0.25)).x;
     float wave = texelFetch(iChannel0, ivec2(10, 1), 0).x;
-    fragColor = vec4(bin, wave, kabe_audio.y + kabe_audio_att.z, 1.0);
+    fragColor = vec4(bin, wave + kabe_level.x, kabe_audio.y + kabe_audio_att.z, 1.0);
 }";
         validate(Source::wgsl(wgsl)).unwrap();
         validate(Source::glsl(glsl)).unwrap();
@@ -820,7 +822,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
             )
             .unwrap();
         let expected = (
-            vec![0, 8, 16, 20, 24, 32, 48, 64, 80, 96],
+            vec![0, 8, 16, 20, 24, 32, 48, 64, 80, 96, 112],
             UNIFORM_SIZE as u32,
         );
         assert_eq!(kabe_layout(&wgsl), expected);
