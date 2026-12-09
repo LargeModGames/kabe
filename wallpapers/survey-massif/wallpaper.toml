@@ -2,6 +2,8 @@ name = "Survey Sheet: Massif"
 author = "LargeModGames"
 license = "GPL-3.0-or-later"
 shader = "survey-massif.wgsl"
+# The picture moves slowly: ten frames in a second show it all.
+fps = 10
 
 [define]
 # The colours of the theme.

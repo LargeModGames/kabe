@@ -8,6 +8,9 @@
 - The window shows which wallpapers react to sound: a mark on the tile and a line in the
   side panel of the Library. The Details tab of the Editor has a switch "Reacts to sound"
   (`audio = true` in `wallpaper.toml`).
+- A wallpaper can ask for fewer frames with `fps` in its `wallpaper.toml`. A monitor draws
+  it at that rate when its own frame limit is higher. The Survey Sheet wallpapers ask for
+  10 frames in a second.
 
 ### Changed
 
