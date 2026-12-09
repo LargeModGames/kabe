@@ -189,6 +189,11 @@ fn ground(p: vec2<f32>, m: vec2<f32>) -> Ground {
         let t = clamp(along / len, 0.0, 1.0);
         let dist = length(am - ab * t);
         let crest = mix(CREST_HEIGHT[i].x, CREST_HEIGHT[i].y, t);
+        // A flank is never higher than this bound. One that is too low here to join the
+        // blend, and to be one of the two highest, changes nothing: it is left out.
+        if 1.26 * crest * exp(-dist / FOOT_REACH) <= min(second, 0.87 * massif) {
+            continue;
+        }
         // Ribs and couloirs run down the flank, across its crest, and on round its ends.
         let rib = noise1(along * 20.0, i) * smoothstep(0.0, 0.03, dist) * exp(-dist / 0.10);
         let smooth_flank = flank(dist, crest);

@@ -9,6 +9,11 @@
   side panel of the Library. The Details tab of the Editor has a switch "Reacts to sound"
   (`audio = true` in `wallpaper.toml`).
 
+### Changed
+
+- The wallpapers Midnight Aurora, Vesper and Massif (both sheets) draw the same picture
+  with less work for the graphics card.
+
 ## [0.1.0] - 2026-12-09
 
 ### Added
