@@ -228,6 +228,10 @@ impl App {
                 if let Err(error) = self.show.change(wallpaper, monitor.as_deref(), outputs) {
                     return format!("{ERROR}{error}\n");
                 }
+                // A wallpaper can ask for a lower frame limit.
+                for output in &mut self.outputs {
+                    output.fps = self.show.fps(&output.name);
+                }
             }
             Command::Reload { file } => {
                 let outputs = screens(&mut self.outputs);

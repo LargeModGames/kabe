@@ -212,6 +212,7 @@ author = "A name"
 license = "MIT"
 source = "https://example.com/star-field"
 shader = "star-field.glsl"   # a path counts from this folder
+fps = 30                     # this wallpaper needs no more frames in a second
 
 [define]
 speed = 0.25
@@ -219,7 +220,8 @@ steps = 20
 accent = "#7aa2f7"
 ```
 
-Only `shader` is needed. Each value of `[define]` is a number, `true`, `false` or a colour
+Only `shader` is needed. With `fps`, a monitor whose own frame limit is higher draws the
+wallpaper at that rate: a picture that moves slowly costs less so. Each value of `[define]` is a number, `true`, `false` or a colour
 in the form `"#rrggbb"`. The shader reads it by its name: kabe puts `#define speed 0.25`
 before a GLSL shader and `const speed = 0.25;` before a WGSL shader. A colour is a `vec3`
 with parts from 0 to 1. A shader that defines one of these names

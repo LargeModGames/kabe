@@ -128,10 +128,13 @@ impl Show {
         own.unwrap_or(&self.main)
     }
 
-    /// The frame limit of the monitor with this name.
+    /// The frame limit of the monitor with this name: that of the settings, or the lower
+    /// one that its wallpaper asks for.
     pub fn fps(&self, monitor: &str) -> NonZeroU32 {
         let own = self.own(monitor).and_then(|own| own.fps);
-        own.unwrap_or(self.fps)
+        let limit = own.unwrap_or(self.fps);
+        let needed = self.wallpaper(monitor).fps();
+        needed.map_or(limit, |needed| limit.min(needed))
     }
 
     /// The anti-aliasing method of the monitor with this name.
@@ -278,6 +281,41 @@ mod tests {
     }
 
     #[test]
+    fn a_wallpaper_that_needs_fewer_frames_lowers_the_limit_of_its_monitors() {
+        let root = std::env::temp_dir().join(format!("kabe-show-fps-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let shader = "fn main_image(p: vec2<f32>) -> vec4<f32> {\n    return vec4<f32>(0.0);\n}\n";
+        std::fs::write(root.join("slow.wgsl"), shader).unwrap();
+        std::fs::write(
+            root.join("wallpaper.toml"),
+            "shader = \"slow.wgsl\"\nfps = 10\n",
+        )
+        .unwrap();
+        let star = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../wallpapers/star-nest");
+        let mut plan = plan(root.clone(), 60, "");
+        let table = |shader: Option<PathBuf>, fps| Table {
+            shader,
+            fps: NonZeroU32::new(fps),
+            aa: None,
+        };
+        let monitors = [
+            ("LOWER", table(None, 5)),
+            ("HIGHER", table(None, 144)),
+            ("OTHER", table(Some(star.clone()), 30)),
+        ];
+        plan.monitors = monitors
+            .map(|(name, table)| (name.to_string(), table))
+            .into();
+        let mut show = Show::load(plan, fixed()).unwrap();
+        let limits = |show: &Show| ["MAIN", "LOWER", "HIGHER", "OTHER"].map(|m| show.fps(m).get());
+        assert_eq!(limits(&show), [10, 5, 10, 30]);
+        // Another wallpaper on each monitor brings the limits of the settings back.
+        show.change(star, None, std::iter::empty()).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(limits(&show), [60, 5, 144, 30]);
+    }
+
+    #[test]
     fn a_set_command_changes_one_monitor_or_each_one() {
         let star = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../wallpapers/star-nest");
         let fps = NonZeroU32::new(60).unwrap();
@@ -337,10 +375,10 @@ mod tests {
     #[test]
     fn a_reload_takes_the_new_plan_and_marks_each_output_whose_wallpaper_differs() {
         let star = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../wallpapers/star-nest");
-        let upland = star.with_file_name("survey-upland");
+        let tide = star.with_file_name("fields-tide");
         // The plan of the start, then the plan of each settings file by its name.
         let plans = {
-            let (star, upland) = (star.clone(), upland.clone());
+            let (star, tide) = (star.clone(), tide.clone());
             move |file: Option<&Path>| match file.and_then(Path::to_str) {
                 None => Ok(plan(star.clone(), 60, "")),
                 Some("same") => Ok(plan(star.clone(), 30, "")),
@@ -353,7 +391,7 @@ mod tests {
                 Some("monitor") => {
                     let mut plan = plan(star.clone(), 144, "");
                     let table = Table {
-                        shader: Some(upland.clone()),
+                        shader: Some(tide.clone()),
                         fps: NonZeroU32::new(24),
                         aa: None,
                     };
@@ -372,15 +410,12 @@ mod tests {
             let outputs = [("DISPLAY1", None, first), ("DISPLAY2", None, second)];
             let result = show.reload(Some(Path::new(file)), outputs.into_iter());
             let limits = ["DISPLAY1", "DISPLAY2"].map(|name| show.fps(name).get());
-            let upland = show
-                .wallpaper("DISPLAY2")
-                .origin()
-                .ends_with("survey-upland");
+            let tide = show.wallpaper("DISPLAY2").origin().ends_with("fields-tide");
             (
                 result.map(|(rules, scale)| (rules.fps.get(), scale.get())),
                 stale,
                 limits,
-                upland,
+                tide,
             )
         };
         assert_eq!(
@@ -404,6 +439,6 @@ mod tests {
             (state.fps, state.paused, state.size, state.free),
             (24, true, [1920, 1080], [0, 0, 1920, 1032])
         );
-        assert!(state.wallpaper.is_absolute() && state.wallpaper.ends_with("survey-upland"));
+        assert!(state.wallpaper.is_absolute() && state.wallpaper.ends_with("fields-tide"));
     }
 }

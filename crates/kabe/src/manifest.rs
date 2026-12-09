@@ -1,6 +1,7 @@
 //! The manifest of a wallpaper: the file `wallpaper.toml` in the folder of the wallpaper.
 
 use std::collections::BTreeMap;
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -39,6 +40,9 @@ pub struct Manifest {
     /// The shader reacts to the sound the computer plays. Only then does kabe capture it.
     #[serde(default)]
     pub audio: bool,
+    /// The most frames in a second that the wallpaper needs. A monitor with a higher frame
+    /// limit draws it at this rate.
+    pub fps: Option<NonZeroU32>,
 }
 
 /// A table `[[picture]]`: one picture over the shader.
@@ -459,9 +463,21 @@ colour = \"#ffffff\"
         let manifest = parse("shader = \"a.wgsl\"").unwrap();
         assert_eq!(manifest.name, None);
         assert!(manifest.define.is_empty());
+        assert_eq!(manifest.fps, None);
         assert!(parse("name = \"a\"").unwrap_err().contains("shader"));
         assert!(
             parse("shader = \"a.wgsl\"\nnope = 1")
+                .unwrap_err()
+                .contains("line 2")
+        );
+    }
+
+    #[test]
+    fn a_wallpaper_can_ask_for_fewer_frames() {
+        let manifest = parse("shader = \"a.wgsl\"\nfps = 10").unwrap();
+        assert_eq!(manifest.fps, NonZeroU32::new(10));
+        assert!(
+            parse("shader = \"a.wgsl\"\nfps = 0")
                 .unwrap_err()
                 .contains("line 2")
         );

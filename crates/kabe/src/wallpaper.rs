@@ -1,5 +1,6 @@
 //! A wallpaper: a shader file, or a folder with a manifest.
 
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -20,6 +21,7 @@ pub struct Wallpaper {
     lines: Vec<Line>,
     pictures: Vec<Picture>,
     audio: bool,
+    fps: Option<NonZeroU32>,
     notes: Vec<String>,
 }
 
@@ -56,8 +58,8 @@ impl Wallpaper {
         })?;
         let text =
             std::fs::read_to_string(&shader).map_err(|e| format!("cannot read {name}: {e}"))?;
-        let (defines, lines, pictures, audio) = manifest
-            .map(|m| (m.values(language), m.lines(), m.pictures(), m.audio))
+        let (defines, lines, pictures, audio, fps) = manifest
+            .map(|m| (m.values(language), m.lines(), m.pictures(), m.audio, m.fps))
             .unwrap_or_default();
         let wallpaper = Self {
             origin,
@@ -68,6 +70,7 @@ impl Wallpaper {
             lines,
             pictures,
             audio,
+            fps,
             notes,
         };
         shader::validate(wallpaper.source())
@@ -83,6 +86,11 @@ impl Wallpaper {
     /// What was read: the folder, the manifest or the shader file, as a full path.
     pub fn origin(&self) -> &Path {
         &self.origin
+    }
+
+    /// The most frames in a second that the wallpaper needs, when its manifest says so.
+    pub fn fps(&self) -> Option<NonZeroU32> {
+        self.fps
     }
 
     /// A line for each value that the settings give to this wallpaper and that does not fit it.

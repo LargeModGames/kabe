@@ -430,6 +430,10 @@ fn obey(
             if let Err(error) = show.change(wallpaper, monitor.as_deref(), screens(outputs)) {
                 return format!("{ERROR}{error}\n");
             }
+            // A wallpaper can ask for a lower frame limit.
+            for output in outputs.iter_mut() {
+                output.fps = show.fps(&output.name);
+            }
         }
         Command::Reload { file } => match show.reload(file.as_deref(), screens(outputs)) {
             Ok((new_rules, new_scale)) => {
