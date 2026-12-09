@@ -1725,7 +1725,7 @@ dependencies = [
 
 [[package]]
 name = "kabe"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "chrono",
  "cpal",
@@ -1747,7 +1747,7 @@ dependencies = [
 
 [[package]]
 name = "kabe-gui"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "eframe",
  "kabe",

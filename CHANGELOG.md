@@ -3,6 +3,8 @@
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-09
+
 ### Added
 
 - `kabe run <shader>` draws a WGSL shader as the wallpaper of each monitor on Windows,
@@ -97,6 +99,8 @@
 - Three wallpapers that draw the sound the computer plays, the series "Sound":
   `sound-skyline` and `sound-spindle` (the spectrum as bars) and `sound-scope` (the
   waveform as the trace of an oscilloscope).
+- The programs for Windows carry the C runtime, so they start on a PC that has no Visual
+  C++ runtime installed.
 
 ### Changed
 
