@@ -15,7 +15,7 @@ and on the background layer of Wayland compositors that have `wlr-layer-shell`.
 > **Status:** early development. `kabe run` draws a WGSL shader, or a GLSL shader in the
 > Shadertoy form, as the wallpaper of each monitor on Windows and on Wayland compositors
 > with `wlr-layer-shell`. `kabe-gui` is a window to choose a wallpaper and to change its
-> values.
+> values. Version 0.1.0 is the first one to try, as a download for Windows.
 
 ## Plan for the first version
 
@@ -25,6 +25,24 @@ and on the background layer of Wayland compositors that have `wlr-layer-shell`.
 - A frame limit, and pause rules for a full-screen window and for battery power.
 - A separate GUI program to browse and select wallpapers. The renderer runs alone, so
   the GUI uses no resources when it is closed.
+
+## Install
+
+On Windows 11 (24H2 or newer):
+
+1. Download `kabe-0.1.0-windows-x64.zip` from the
+   [releases](https://github.com/LargeModGames/kabe/releases) of this repository.
+2. Unpack it into a folder of your choice, such as `Documents\kabe`. Keep the two programs
+   and the folder `wallpapers` together.
+3. Start `kabe-gui.exe`. The programs are not signed, so Windows can show "Windows
+   protected your PC": choose "More info" and then "Run anyway".
+4. Click a wallpaper, and then "Start".
+
+The switch "Start kabe at login" is in the Settings of the window. To remove kabe, turn
+that switch off, click "Stop", and delete the folder. Your settings and your own
+wallpapers are in `%APPDATA%\kabe`.
+
+On Linux, build kabe from its source.
 
 ## Build
 
