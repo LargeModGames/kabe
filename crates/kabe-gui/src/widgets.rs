@@ -283,6 +283,11 @@ pub fn mark(ui: &Ui, at: egui::Pos2, kind: Mark, color: Color32) {
             });
             painter.add(egui::Shape::line(wave.collect(), stroke));
         }
+        Mark::Sound => {
+            for (x, top) in [(2.5, 7.0), (5.5, 3.0), (8.5, 5.5), (11.5, 8.5)] {
+                painter.line_segment([point(x, top), point(x, 11.0)], stroke);
+            }
+        }
     }
 }
 
@@ -295,6 +300,8 @@ pub enum Mark {
     Picture,
     /// The shader.
     Shader,
+    /// A wallpaper that reacts to sound.
+    Sound,
 }
 
 /// Words that act as a button, with no frame.
@@ -449,6 +456,8 @@ pub struct Tile<'a> {
     pub mark: &'a str,
     /// The wallpaper is the one of the display that is chosen.
     pub chosen: bool,
+    /// The wallpaper reacts to sound.
+    pub sound: bool,
     /// The size of the picture.
     pub size: Vec2,
 }
@@ -460,7 +469,14 @@ pub const TILE_LABEL: f32 = 23.0;
 pub fn tile(ui: &mut Ui, look: &Look, tile: &Tile<'_>) -> Response {
     let size = tile.size + vec2(0.0, TILE_LABEL);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    response.widget_info(|| WidgetInfo::selected(Role::Button, true, tile.chosen, tile.title));
+    response.widget_info(|| {
+        let label = if tile.sound {
+            format!("{}, reacts to sound", tile.title)
+        } else {
+            tile.title.to_string()
+        };
+        WidgetInfo::selected(Role::Button, true, tile.chosen, label)
+    });
     let picture = Rect::from_min_size(rect.min, tile.size);
     match tile.picture {
         Some(id) => {
@@ -492,9 +508,15 @@ pub fn tile(ui: &mut Ui, look: &Look, tile: &Tile<'_>) -> Response {
         let mark = TextFormat::simple(strong(12.0), look.fg);
         job.append(&format!(" / {}", tile.mark), 0.0, mark);
     }
-    job.wrap = TextWrapping::truncate_at_width(tile.size.x);
+    // The sound mark stands at the end of the row, and the name ends before it.
+    let room = if tile.sound { 20.0 } else { 0.0 };
+    job.wrap = TextWrapping::truncate_at_width(tile.size.x - room);
     let galley = ui.painter().layout_job(job);
     ui.painter()
         .galley(pos2(rect.left(), picture.bottom() + 4.0), galley, color);
+    if tile.sound {
+        let at = pos2(picture.right() - 14.0, picture.bottom() + 5.0);
+        mark(ui, at, Mark::Sound, color);
+    }
     response.on_hover_cursor(CursorIcon::PointingHand)
 }

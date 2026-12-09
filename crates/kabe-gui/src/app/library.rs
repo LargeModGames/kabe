@@ -15,7 +15,7 @@ use super::{App, Field, Shown, pixels, rect_at, region};
 use crate::catalog::{self, Source};
 use crate::draft::Draft;
 use crate::look::Look;
-use crate::widgets::{self, FIELD, TEXT, TILE_LABEL, Tile, mono, plain, strong};
+use crate::widgets::{self, FIELD, Mark, TEXT, TILE_LABEL, Tile, mono, plain, strong};
 
 /// The width of the column at the right.
 const SIDE: f32 = 300.0;
@@ -331,6 +331,7 @@ impl App {
             title: &entry.title,
             mark: &self.mark(index),
             chosen: self.chosen() == Some(&Shown::Entry(index)),
+            sound: entry.manifest.audio,
             size: TILE,
         };
         if widgets::tile(ui, look, &tile).clicked() {
@@ -375,6 +376,14 @@ impl App {
         let by: Vec<&str> = parts.into_iter().flatten().map(String::as_str).collect();
         if !by.is_empty() {
             widgets::text(ui, &by.join(", "), plain(12.5), look.dim);
+        }
+        if entry.manifest.audio {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let (rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                widgets::mark(ui, rect.min, Mark::Sound, look.dim);
+                widgets::text(ui, "Reacts to sound", plain(12.5), look.dim);
+            });
         }
 
         // The values as the run has them: those of the settings over those of the manifest.
