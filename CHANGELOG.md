@@ -11,8 +11,8 @@
 
 ### Changed
 
-- The wallpapers Midnight Aurora, Vesper and Massif (both sheets) draw the same picture
-  with less work for the graphics card.
+- The wallpapers Midnight Aurora and Massif (both sheets) draw the same picture with less
+  work for the graphics card.
 
 ## [0.1.0] - 2026-12-09
 

@@ -81,13 +81,9 @@ void mainImage(out vec4 fragColor,in vec2 fragCoord){
     float travel=0.; float d=0.; float closest=10.; bool hit=false;
     // Intersect a bounding sphere first to avoid tracing empty desktop pixels.
     float b=dot(ro,rd); float disc=b*b-dot(ro,ro)+2.35*2.35;
-    // The form and its glow are inside a smaller ball. A ray that misses it is not traced,
-    // and a ray ends where it leaves it. The start stays at the large sphere, so the steps
-    // of a ray fall where they always did.
-    float reach=b*b-dot(ro,ro)+1.9*1.9;
-    if(reach>0.){
+    if(disc>0.){
         travel=max(0.,-b-sqrt(disc));
-        float endDist=-b+sqrt(reach);
+        float endDist=-b+sqrt(disc);
         for(int i=0;i<150;i++){
             vec3 p=ro+travel*rd;
             d=scene(p,t,mouse); closest=min(closest,d);
