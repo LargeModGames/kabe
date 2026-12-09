@@ -449,6 +449,17 @@ impl Session {
         })
     }
 
+    /// Says if the shader reacts to the sound the computer plays.
+    pub fn set_audio(&mut self, on: bool) -> Result<(), String> {
+        self.edit(|doc| {
+            if on {
+                put(doc.as_table_mut(), "audio", true.into());
+            } else {
+                doc.remove("audio");
+            }
+        })
+    }
+
     /// Replaces the text of the shader.
     pub fn set_code(&mut self, code: String) {
         if self.code != code {
@@ -661,12 +672,18 @@ colour = \"foreground\"
         let mut session = Session::open(&home, &scratch.0.join("editing")).unwrap();
         session.set_detail("author", "A").unwrap();
         session.set_detail("name", " ").unwrap();
+        session.set_audio(true).unwrap();
         assert_eq!(session.manifest().author.as_deref(), Some("A"));
         assert_eq!(session.manifest().name, None);
+        assert!(session.manifest().audio);
+        session.set_audio(false).unwrap();
+        assert!(!session.manifest().audio);
+        session.set_audio(true).unwrap();
         session.flush().unwrap();
         session.revert().unwrap();
         assert!(!session.changed());
         assert_eq!(session.manifest().name.as_deref(), Some("Clock"));
+        assert!(!session.manifest().audio);
         assert_eq!(session.flush(), Ok(false));
     }
 

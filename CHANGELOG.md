@@ -3,6 +3,12 @@
 
 ## [Unreleased]
 
+### Added
+
+- The window shows which wallpapers react to sound: a mark on the tile and a line in the
+  side panel of the Library. The Details tab of the Editor has a switch "Reacts to sound"
+  (`audio = true` in `wallpaper.toml`).
+
 ## [0.1.0] - 2026-12-09
 
 ### Added

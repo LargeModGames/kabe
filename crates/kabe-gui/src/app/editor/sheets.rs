@@ -265,6 +265,21 @@ impl App {
         self.detail(ui, look, ("Made from", "source", width), &manifest.source);
 
         rule(ui, look);
+        let mut sound = manifest.audio;
+        let mut switched = false;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            switched = widgets::switch(ui, look, &mut sound, "Reacts to sound").changed();
+            widgets::text(ui, "Reacts to sound", strong(TEXT), look.fg);
+        });
+        if switched {
+            self.edit(|session| session.set_audio(sound));
+        }
+        let listens = "Turn it on when the shader reads the sound the computer plays. kabe \
+                       listens only while such a wallpaper draws.";
+        note(ui, look, listens);
+
+        rule(ui, look);
         widgets::text(ui, "Picture for the library", strong(TEXT), look.fg);
         let index = self.entries.iter().position(|entry| entry.name == name);
         let mut budget = true;
