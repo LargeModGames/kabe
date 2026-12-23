@@ -325,9 +325,12 @@ impl Camera {
     pub(crate) fn view(&self, time: f32) -> View {
         let [mut pitch, mut yaw, distance] = self.start;
         if let Some(drift) = self.drift {
-            let turn = std::f32::consts::TAU * time / drift.seconds;
-            pitch += drift.pitch * (turn * 0.71 + 1.0).sin();
-            yaw += drift.yaw * turn.sin();
+            // Whole numbers of swings in the hour, so the start of a new hour is no jump.
+            let hour = shader::TIME_PERIOD_SECS as f32;
+            let turn = std::f32::consts::TAU * time / hour;
+            let swings = (hour / drift.seconds).round().max(1.0);
+            pitch += drift.pitch * (turn * (swings * 0.71).round().max(1.0) + 1.0).sin();
+            yaw += drift.yaw * (turn * swings).sin();
         }
         let ((sp, cp), (sy, cy)) = (pitch.to_radians().sin_cos(), yaw.to_radians().sin_cos());
         let forward = [cp * sy, -sp, cp * cy];
@@ -1005,5 +1008,17 @@ mod tests {
             (eye[0] + 2.0).abs() < 1e-5 && eye[2].abs() < 1e-5,
             "{eye:?}"
         );
+        // The hour starts again with no jump, for any time of a swing.
+        let slow = Camera {
+            drift: Some(Drift {
+                pitch: 30.0,
+                yaw: 30.0,
+                seconds: 77.0,
+            }),
+            ..still
+        };
+        let (start, end) = (slow.view(0.0).eye, slow.view(3600.0).eye);
+        let near = start.iter().zip(end).all(|(a, b)| (a - b).abs() < 1e-3);
+        assert!(near, "{start:?} {end:?}");
     }
 }
