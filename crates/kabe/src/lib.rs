@@ -3,6 +3,7 @@
 pub mod aa;
 pub mod audio;
 pub mod command;
+mod graph;
 mod hlsl;
 #[cfg(windows)]
 pub mod icon;
@@ -11,6 +12,7 @@ pub mod lyrics;
 pub mod manifest;
 pub mod media;
 pub mod pacing;
+pub mod passes;
 pub mod pause;
 pub mod picture;
 pub mod png;

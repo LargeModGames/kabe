@@ -1,16 +1,24 @@
-//! HLSL wallpapers: wgslift translates a Direct3D pixel shader to WGSL, and kabe fills its
-//! constant buffers by the names of their members.
+//! HLSL wallpapers: wgslift translates Direct3D shaders to WGSL, and kabe fills their
+//! constant buffers by the names of the members.
+
+use std::collections::BTreeMap;
+use std::num::NonZeroU64;
 
 use wgpu::naga::{self, BuiltIn};
 use wgslift::reflection::{
-    Binding, BindingKind, LayoutType, Member, SamplerType, ScalarType, TextureDimension,
+    Binding, BindingKind, LayoutType, Member, SampleType, SamplerType, ScalarType, StorageAccess,
+    TextureDimension,
 };
-use wgslift::syntax::Severity;
+use wgslift::syntax::{IncludeResolver, Severity};
 
+use crate::passes::{self, Part, Sampler, View};
 use crate::shader::{ShaderError, Source, UNIFORM_SIZE};
 
-/// The bind group of the resources that an HLSL shader declares. Group 0 is that of kabe.
+/// The bind group of the resources that a shader declares. Group 0 is that of kabe.
 pub(crate) const GROUP: u32 = 1;
+
+/// The name of the shader itself among the files of a translation.
+const MAIN: &str = "shader";
 
 /// The form of the entry point of an HLSL wallpaper.
 pub(crate) const SIGNATURE: &str = "float4 main(float4 position : SV_Position) : SV_Target";
@@ -35,21 +43,44 @@ pub(crate) struct Module {
 pub(crate) enum Resource {
     /// A constant buffer: its first bytes, and the values that each frame writes.
     Buffer(Vec<u8>, Vec<Slot>),
+    /// `struct Kabe`, which a GLSL shader reads.
+    Kabe,
     /// The spectrum and the waveform of the sound.
     Sound,
     /// A picture with nothing on it.
     Blank,
-    /// A linear sampler.
-    Sampler,
+    /// A sampler, and if it compares.
+    Sampler(Sampler, bool),
+    /// A texture or a buffer of the wallpaper.
+    Item {
+        ty: wgpu::BindingType,
+        name: String,
+        part: Part,
+        writes: bool,
+        /// The bytes of one element of a buffer.
+        stride: u32,
+    },
 }
 
-/// A value of kabe in a constant buffer.
+/// A value of kabe in a constant buffer: a scalar, a vector or a matrix.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Slot {
     offset: u32,
     scalar: ScalarType,
-    components: u8,
+    rows: u8,
+    columns: u8,
+    /// The bytes from one row and from one column to the next.
+    strides: [u32; 2],
     live: Live,
+}
+
+/// The values of one step of a frame.
+pub(crate) struct Moment {
+    /// The packed `struct Kabe`, with the size of what the step draws.
+    pub kabe: [u8; UNIFORM_SIZE],
+    pub view: View,
+    /// The number of the step in the frame.
+    pub iteration: u32,
 }
 
 /// The values that kabe knows.
@@ -64,9 +95,22 @@ enum Live {
     TexelSize,
     Mouse,
     MouseDown,
+    Eye,
+    Zoom,
+    /// The directions right, up and forward of the camera, as the rows of a matrix.
+    Basis,
+    Iteration,
 }
 
 impl Live {
+    /// The matrix with this name.
+    fn matrix(name: &str, rows: u8, columns: u8) -> Option<Self> {
+        let name = name.to_ascii_lowercase();
+        let short = name.strip_suffix("rotation").or(name.strip_suffix("basis"));
+        let found = matches!(short.unwrap_or(&name), "camera" | "view");
+        (found && (rows, columns) == (3, 3)).then_some(Self::Basis)
+    }
+
     /// The value with this name, in the spellings that HLSL programs use: `time`, `iTime`,
     /// `g_Time`, `ElapsedTime`. The names are those of the wgslift playground.
     fn from_name(name: &str) -> Option<Self> {
@@ -93,7 +137,8 @@ impl Live {
             "time" | "seconds" | "totaltime" | "elapsedtime" | "globaltime" | "gametime"
             | "currenttime" => Self::Number(16),
             "delta" | "deltatime" | "timedelta" | "frametime" | "dt" => Self::Number(20),
-            "frame" | "framecount" | "frameindex" | "framenumber" => Self::Frame,
+            // The picture is another one only after a new start.
+            "frame" | "framecount" | "frameindex" | "framenumber" | "framesstill" => Self::Frame,
             "resolution" | "viewport" | "screensize" | "viewportsize" | "rendersize"
             | "targetsize" | "outputsize" | "windowsize" => Self::Resolution,
             "texelsize" | "pixelsize" | "invresolution" | "inverseresolution" | "rcpresolution" => {
@@ -103,12 +148,37 @@ impl Live {
             | "pointer" | "pointerpos" | "pointerposition" => Self::Mouse,
             "mousedown" | "mousepressed" | "cursordown" | "cursorpressed" | "pointerdown"
             | "pointerpressed" => Self::MouseDown,
+            "eye" | "eyepos" | "eyeposition" | "camera" | "camerapos" | "cameraposition"
+            | "view" | "viewpos" | "viewposition" => Self::Eye,
+            "zoom" => Self::Zoom,
+            "iteration" => Self::Iteration,
             _ => return None,
         })
     }
 
-    /// The numbers for a member with `components`, from the packed `struct Kabe`.
-    fn numbers(self, kabe: &[u8; UNIFORM_SIZE], components: u8) -> [f64; 4] {
+    /// The numbers for a member with `columns`, one row after the other.
+    fn numbers(self, moment: &Moment, columns: u8) -> [f64; 12] {
+        let vector = |[x, y, z]: [f32; 3], w: f64| [x.into(), y.into(), z.into(), w];
+        let mut numbers = [0.0; 12];
+        if self == Self::Basis {
+            let rows = moment.view.basis.iter().flatten();
+            for (number, value) in numbers.iter_mut().zip(rows) {
+                *number = f64::from(*value);
+            }
+            return numbers;
+        }
+        let four = match self {
+            Self::Eye => vector(moment.view.eye, 1.0),
+            Self::Zoom => [moment.view.zoom.into(); 4],
+            Self::Iteration => [moment.iteration.into(); 4],
+            _ => self.plain(&moment.kabe, columns),
+        };
+        numbers[..4].copy_from_slice(&four);
+        numbers
+    }
+
+    /// The numbers that come from the packed `struct Kabe`.
+    fn plain(self, kabe: &[u8; UNIFORM_SIZE], components: u8) -> [f64; 4] {
         let word = |at: usize| kabe[at..at + 4].try_into().unwrap_or_default();
         let float = |at| f64::from(f32::from_le_bytes(word(at)));
         let [width, height] = [float(0).max(1.0), float(4).max(1.0)];
@@ -124,7 +194,7 @@ impl Live {
             Self::Resolution => [width, height, 1.0 / width, 1.0 / height],
             Self::TexelSize => [1.0 / width, 1.0 / height, width, height],
             Self::Mouse => [float(8) / width, float(12) / height, 0.0, 0.0],
-            Self::MouseDown => [0.0; 4],
+            _ => [0.0; 4],
         }
     }
 }
@@ -142,18 +212,25 @@ fn put(bytes: &mut [u8], offset: usize, scalar: ScalarType, number: f64) {
     }
 }
 
-/// Writes the values of one frame into the bytes of a constant buffer. `kabe` is the packed
-/// `struct Kabe` of the frame.
-pub(crate) fn fill(bytes: &mut [u8], slots: &[Slot], kabe: &[u8; UNIFORM_SIZE]) {
+/// Writes the values of one step into the bytes of a constant buffer.
+pub(crate) fn fill(bytes: &mut [u8], slots: &[Slot], moment: &Moment) {
     for slot in slots {
-        let numbers = slot.live.numbers(kabe, slot.components);
-        for (i, number) in numbers[..slot.components.into()].iter().enumerate() {
-            put(bytes, slot.offset as usize + 4 * i, slot.scalar, *number);
+        let numbers = slot.live.numbers(moment, slot.columns);
+        let count = usize::from(slot.rows) * usize::from(slot.columns);
+        for (i, number) in numbers[..count].iter().enumerate() {
+            let place = [i / usize::from(slot.columns), i % usize::from(slot.columns)];
+            let [row, column] = [0, 1].map(|side| place[side] * slot.strides[side] as usize);
+            put(
+                bytes,
+                slot.offset as usize + row + column,
+                slot.scalar,
+                *number,
+            );
         }
     }
 }
 
-fn error(message: String) -> ShaderError {
+pub(crate) fn error(message: String) -> ShaderError {
     ShaderError {
         line: None,
         column: None,
@@ -214,7 +291,9 @@ impl Filler<'_> {
                     self.slots.push(Slot {
                         offset,
                         scalar,
-                        components,
+                        rows: 1,
+                        columns: components,
+                        strides: [0, 4],
                         live,
                     });
                     continue;
@@ -225,6 +304,29 @@ impl Filler<'_> {
                     put(&mut self.bytes, offset as usize, scalar, number);
                     continue;
                 }
+            }
+            if let LayoutType::Matrix {
+                scalar,
+                rows,
+                columns,
+                stride,
+                column_major,
+            } = member.layout.ty
+                && let Some(live) = Live::matrix(name, rows, columns)
+            {
+                self.slots.push(Slot {
+                    offset,
+                    scalar,
+                    rows,
+                    columns,
+                    strides: if column_major {
+                        [4, stride]
+                    } else {
+                        [stride, 4]
+                    },
+                    live,
+                });
+                continue;
             }
             match &member.default {
                 Some(default) => {
@@ -243,13 +345,95 @@ impl Filler<'_> {
     }
 }
 
+/// A picture that the shader can sample, in a bind group layout.
+pub(crate) const PICTURE: wgpu::BindingType = wgpu::BindingType::Texture {
+    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+    view_dimension: wgpu::TextureViewDimension::D2,
+    multisampled: false,
+};
+
+/// The type of a texture or a storage buffer in a bind group layout, and if the shader
+/// writes it.
+pub(crate) fn binding_type(kind: &BindingKind) -> Option<(wgpu::BindingType, bool)> {
+    let view = |dimension| {
+        Some(match dimension {
+            TextureDimension::D2 => wgpu::TextureViewDimension::D2,
+            TextureDimension::D2Array => wgpu::TextureViewDimension::D2Array,
+            _ => return None,
+        })
+    };
+    Some(match kind {
+        BindingKind::Texture {
+            dimension,
+            sample_type,
+            multisampled: false,
+        } => {
+            let sample_type = match sample_type {
+                SampleType::Float => wgpu::TextureSampleType::Float { filterable: true },
+                SampleType::UnfilterableFloat => {
+                    wgpu::TextureSampleType::Float { filterable: false }
+                }
+                SampleType::Sint => wgpu::TextureSampleType::Sint,
+                SampleType::Uint => wgpu::TextureSampleType::Uint,
+                SampleType::Depth => wgpu::TextureSampleType::Depth,
+                _ => return None,
+            };
+            let ty = wgpu::BindingType::Texture {
+                sample_type,
+                view_dimension: view(*dimension)?,
+                multisampled: false,
+            };
+            (ty, false)
+        }
+        BindingKind::StorageTexture {
+            dimension,
+            format,
+            access,
+        } => {
+            let ty = wgpu::BindingType::StorageTexture {
+                access: match access {
+                    StorageAccess::Read => wgpu::StorageTextureAccess::ReadOnly,
+                    StorageAccess::Write => wgpu::StorageTextureAccess::WriteOnly,
+                    StorageAccess::ReadWrite => wgpu::StorageTextureAccess::ReadWrite,
+                },
+                format: passes::format(format.name())?,
+                view_dimension: view(*dimension)?,
+            };
+            (ty, *access != StorageAccess::Read)
+        }
+        BindingKind::StorageBuffer {
+            writable, stride, ..
+        } => {
+            let ty = wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage {
+                    read_only: !writable,
+                },
+                has_dynamic_offset: false,
+                min_binding_size: NonZeroU64::new(u64::from(*stride)),
+            };
+            (ty, *writable)
+        }
+        _ => return None,
+    })
+}
+
 /// What kabe gives to `binding`, or why it has nothing for it.
 fn resource(
     binding: &Binding,
-    defines: &[(String, String)],
+    shader: &Shader<'_>,
     notes: &mut Vec<String>,
 ) -> Result<Resource, ShaderError> {
-    let name = binding.name.as_str();
+    let name = match binding.array_index {
+        Some(index) => &format!("{}[{index}]", binding.name),
+        None => &binding.name,
+    };
+    let (defines, passes) = (shader.source.defines, shader.source.passes);
+    if let Some(item) = passes
+        .item(name, &binding.kind, shader.bind)
+        .map_err(error)?
+    {
+        return Ok(item);
+    }
     match &binding.kind {
         BindingKind::UniformBuffer { size, members } => {
             let mut filler = Filler {
@@ -274,18 +458,50 @@ fn resource(
             multisampled: false,
             ..
         } if name == "shaderTexture" => Ok(Resource::Blank),
-        BindingKind::Sampler {
-            sampler_type: SamplerType::Filtering,
-        } => Ok(Resource::Sampler),
+        BindingKind::Sampler { sampler_type } => {
+            let mut sampler = passes.sampler(name);
+            sampler.nearest |= *sampler_type == SamplerType::NonFiltering;
+            Ok(Resource::Sampler(
+                sampler,
+                *sampler_type == SamplerType::Comparison,
+            ))
+        }
         BindingKind::Texture { .. } => Err(error(format!(
-            "kabe has no picture for the texture `{name}`: a shader gets only the sound, as \
-             `kabe_audio_texture`"
+            "kabe has no picture for the texture `{name}`: a shader gets a [texture] of \
+             {}, and the sound as `kabe_audio_texture`",
+            crate::manifest::FILE
         ))),
         _ => Err(error(format!(
-            "kabe has nothing for `{name}`: a wallpaper is one pixel shader, and it reads \
-             constant buffers and the sound"
+            "kabe has nothing for `{name}`: no [texture] and no [buffer] of {} has this name",
+            crate::manifest::FILE
         ))),
     }
+}
+
+/// What kabe gives to each resource of a translated shader, by its binding.
+pub(crate) fn resources(
+    output: &wgslift::Output,
+    shader: &Shader<'_>,
+    notes: &mut Vec<String>,
+) -> Result<Vec<(u32, Resource)>, ShaderError> {
+    let bindings = output.reflection.bindings.iter();
+    bindings
+        .map(|binding| Ok((binding.binding, resource(binding, shader, notes)?)))
+        .collect()
+}
+
+/// The value of an input `TEXCOORD0` with the WGSL type `ty`, from the position `uv`.
+pub(crate) fn texcoord(semantic: &str, ty: &str) -> Option<&'static str> {
+    let names = ["TEXCOORD", "TEXCOORD0"];
+    if !names.iter().any(|name| semantic.eq_ignore_ascii_case(name)) {
+        return None;
+    }
+    Some(match ty {
+        "vec2<f32>" => "uv",
+        "vec3<f32>" => "vec3<f32>(uv, 0.0)",
+        "vec4<f32>" => "vec4<f32>(uv, 0.0, 1.0)",
+        _ => return None,
+    })
 }
 
 /// The value for one input of the entry point, at the point `at` with the position `uv` in
@@ -305,18 +521,13 @@ fn input(
     let mut inputs = reflection.inputs.iter();
     let input = inputs.find(|input| location.is_some() && input.location == location);
     let semantic = input.map_or("", |input| input.semantic.as_str());
-    let first = ["TEXCOORD", "TEXCOORD0"]
-        .iter()
-        .any(|name| semantic.eq_ignore_ascii_case(name));
-    match input.map(|input| input.wgsl_type.as_str()) {
-        Some("vec2<f32>") if first => Ok("uv".to_string()),
-        Some("vec3<f32>") if first => Ok("vec3<f32>(uv, 0.0)".to_string()),
-        Some("vec4<f32>") if first => Ok("vec4<f32>(uv, 0.0, 1.0)".to_string()),
-        _ => Err(error(format!(
+    let value = input.and_then(|input| texcoord(semantic, &input.wgsl_type));
+    value.map(str::to_string).ok_or_else(|| {
+        error(format!(
             "kabe has no value for the input `{semantic}` of `main`: a wallpaper gets \
              SV_Position, and TEXCOORD0 from 0 to 1"
-        ))),
-    }
+        ))
+    })
 }
 
 /// The WGSL function `main_image` that calls the entry point of `output`.
@@ -387,22 +598,58 @@ fn failure(failed: &wgslift::Failed) -> ShaderError {
     }
     let file = failed.files.get(first.span.file);
     let place = file.map(|file| file.line_column(first.span.start));
-    ShaderError {
+    let error = ShaderError {
         line: place.map(|(line, _)| line as u32),
         column: place.map(|(_, column)| column as u32),
         message: first.message.clone(),
+    };
+    match file.map(|file| file.name.as_str()) {
+        Some(name) if name != MAIN => error.of(name),
+        _ => error,
     }
 }
 
-/// Translates an HLSL shader to WGSL that defines `main_image`, as a WGSL wallpaper does.
-pub(crate) fn translate(source: Source<'_>) -> Result<Module, ShaderError> {
+/// The files that an `#include` can name.
+struct Files<'a>(&'a BTreeMap<String, String>);
+
+impl IncludeResolver for Files<'_> {
+    fn resolve(&mut self, path: &str, _: bool, _: &str) -> Result<(String, String), String> {
+        let text = self.0.get(path).cloned();
+        text.map(|text| (path.to_string(), text))
+            .ok_or_else(|| format!("cannot open `{path}` in the folder of the wallpaper"))
+    }
+}
+
+/// One shader to translate.
+pub(crate) struct Shader<'a> {
+    /// The text, and what the wallpaper has for it.
+    pub source: Source<'a>,
+    pub kind: wgslift::Stage,
+    pub entry: &'a str,
+    /// The names that it has for textures and buffers.
+    pub bind: &'a BTreeMap<String, String>,
+    /// The bind group of its resources.
+    pub group: u32,
+}
+
+/// Translates one shader. `locations` are the outputs of the shader before it.
+pub(crate) fn output(
+    shader: &Shader<'_>,
+    locations: Vec<(String, u32)>,
+) -> Result<wgslift::Output, ShaderError> {
     let work = || {
+        let mut files = Files(&shader.source.passes.files);
         let options = wgslift::Options {
+            stage: shader.kind,
+            entry_point: shader.entry.to_string(),
             target: wgslift::Target::Naga,
-            group: GROUP,
+            group: shader.group,
+            includes: Some(&mut files),
+            locations,
+            texture_formats: shader.source.passes.formats(shader.bind),
             ..Default::default()
         };
-        wgslift::translate("shader", source.text, options)
+        wgslift::translate(MAIN, shader.source.text, options)
     };
     // Deep expressions need more stack than the main thread of a Windows program has.
     let output = std::thread::scope(|scope| {
@@ -419,12 +666,21 @@ pub(crate) fn translate(source: Source<'_>) -> Result<Module, ShaderError> {
             feature.name()
         )));
     }
+    Ok(output)
+}
+
+/// Translates an HLSL shader to WGSL that defines `main_image`, as a WGSL wallpaper does.
+pub(crate) fn translate(source: Source<'_>) -> Result<Module, ShaderError> {
+    let shader = Shader {
+        source,
+        kind: wgslift::Stage::Fragment,
+        entry: "main",
+        bind: &source.passes.bind,
+        group: GROUP,
+    };
+    let output = output(&shader, Vec::new())?;
     let mut notes = Vec::new();
-    let mut resources = Vec::new();
-    for binding in &output.reflection.bindings {
-        let resource = resource(binding, source.defines, &mut notes)?;
-        resources.push((binding.binding, resource));
-    }
+    let resources = resources(&output, &shader, &mut notes)?;
     // The entry point of kabe calls the one of the shader, once for each point in a pixel.
     let main_image = main_image(&output)?;
     let shader = output.wgsl.replacen("@fragment\n", "", 1);
@@ -451,8 +707,8 @@ mod tests {
     use super::*;
     use crate::shader::{Uniforms, pack_uniforms, validate};
 
-    /// `struct Kabe` of a picture of 200x100, with the pointer at a quarter of each side.
-    fn kabe() -> [u8; UNIFORM_SIZE] {
+    /// A picture of 200x100, with the pointer at a quarter of each side.
+    fn moment() -> Moment {
         let uniforms = Uniforms {
             resolution: [200.0, 100.0],
             mouse: [50.0, 25.0],
@@ -462,7 +718,15 @@ mod tests {
             date: [2026.0, 12.0, 23.0, 60.0],
         };
         let audio = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0];
-        pack_uniforms(&uniforms, [0.0; 4], [0.0; 4], audio)
+        Moment {
+            kabe: pack_uniforms(&uniforms, [0.0; 4], [0.0; 4], audio),
+            view: View {
+                eye: [1.0, 2.0, 3.0],
+                basis: [[4.0, 5.0, 6.0], [7.0, 8.0, 9.0], [10.0, 11.0, 12.0]],
+                zoom: 0.5,
+            },
+            iteration: 3,
+        }
     }
 
     /// The 32-bit words of each constant buffer in a frame.
@@ -471,7 +735,7 @@ mod tests {
         let mut buffers = Vec::new();
         for (_, resource) in module.resources {
             if let Resource::Buffer(mut bytes, slots) = resource {
-                fill(&mut bytes, &slots, &kabe());
+                fill(&mut bytes, &slots, &moment());
                 buffers.push(bytes.as_chunks::<4>().0.to_vec());
             }
         }
@@ -505,6 +769,29 @@ float4 main(float4 p : SV_Position) : SV_Target {
                 vec![float(9.0), float(10.0), [0; 4], float(0.75)],
             ]
         );
+    }
+
+    #[test]
+    fn a_matrix_gets_the_camera_in_its_own_order() {
+        let source = Source::hlsl(
+            "cbuffer Frame { row_major float3x3 camera; float3x3 viewBasis; float3 eye; float zoom;
+    uint iteration; };
+float4 main(float4 p : SV_Position) : SV_Target {
+    return float4(mul(camera, eye) + mul(viewBasis, eye), zoom + iteration);
+}",
+        );
+        let numbers = |list: &[f32]| list.iter().map(|n| n.to_le_bytes()).collect::<Vec<_>>();
+        let words = &words(source)[0];
+        // A row and a column of three numbers take four words each.
+        assert_eq!(words[0..3], numbers(&[4.0, 5.0, 6.0]));
+        assert_eq!(words[4..7], numbers(&[7.0, 8.0, 9.0]));
+        assert_eq!(words[12..15], numbers(&[4.0, 7.0, 10.0]));
+        let end = words.len();
+        let eye = words
+            .windows(4)
+            .position(|w| w == numbers(&[1.0, 2.0, 3.0, 0.5]));
+        assert!(eye.is_some_and(|at| at + 4 < end), "{words:?}");
+        assert!(words.contains(&3_u32.to_le_bytes()));
     }
 
     #[test]
@@ -567,7 +854,8 @@ float4 main(float4 pos : SV_POSITION, float2 tex : TEXCOORD) : SV_TARGET {
         assert_eq!(module.notes, [""; 0]);
         let resources: Vec<_> = module.resources.iter().map(|(_, r)| r).collect();
         assert!(resources.contains(&&Resource::Blank), "{resources:?}");
-        assert!(resources.contains(&&Resource::Sampler), "{resources:?}");
+        let sampler = Resource::Sampler(Sampler::default(), false);
+        assert!(resources.contains(&&sampler), "{resources:?}");
         assert_eq!(words(source)[0][1], 1.0_f32.to_le_bytes());
     }
 

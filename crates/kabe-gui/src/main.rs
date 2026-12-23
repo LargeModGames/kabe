@@ -36,6 +36,11 @@ fn main() -> eframe::Result {
     } else {
         wgpu::Backends::VULKAN
     };
+    let own = setup.device_descriptor.clone();
+    setup.device_descriptor = std::sync::Arc::new(move |adapter| wgpu::DeviceDescriptor {
+        required_features: kabe::render::features(adapter),
+        ..own(adapter)
+    });
     let size = [1440.0, 900.0];
     #[cfg(debug_assertions)]
     let size = test_size().unwrap_or(size);

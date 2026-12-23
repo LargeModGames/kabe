@@ -17,7 +17,7 @@ use kabe::shader::{Source, Uniforms, local_date, wrapped_time};
 use kabe::text::Line;
 use kabe::wallpaper::{self, Wallpaper};
 
-/// A number that differs when the shader text, a value of a wallpaper or its use of the
+/// A number that differs when a shader text, a pass, a value of a wallpaper or its use of the
 /// sound differs.
 fn shader_key(source: Source<'_>) -> u64 {
     let mut hasher = DefaultHasher::new();
@@ -25,6 +25,7 @@ fn shader_key(source: Source<'_>) -> u64 {
     source.defines.hash(&mut hasher);
     source.text.hash(&mut hasher);
     source.audio.hash(&mut hasher);
+    format!("{:?}", source.passes).hash(&mut hasher);
     hasher.finish()
 }
 
@@ -477,6 +478,7 @@ mod tests {
     fn the_key_of_a_wallpaper_follows_its_text_and_its_values() {
         let values = [("speed".to_string(), "6.0".to_string())];
         let other = [("speed".to_string(), "3.0".to_string())];
+        let none = kabe::passes::Passes::default();
         let source = |defines, text| Source {
             language: Language::Wgsl,
             defines,
@@ -484,12 +486,20 @@ mod tests {
             lines: &[],
             pictures: &[],
             audio: false,
+            passes: &none,
         };
         let base = key(source(&values, "a"));
         assert_eq!(base, key(source(&values, "a")));
         assert_ne!(base, key(source(&other, "a")));
         assert_ne!(base, key(source(&values, "b")));
         assert_ne!(base, key(Source::glsl("a")));
+        let mut passes = kabe::passes::Passes::default();
+        passes.files.insert("a.hlsl".to_string(), String::new());
+        let with_file = Source {
+            passes: &passes,
+            ..source(&values, "a")
+        };
+        assert_ne!(base, key(with_file));
         // A text line changes the key of the wallpaper, and not that of its shader.
         let line = kabe::text::Line {
             text: "%H:%M".to_string(),

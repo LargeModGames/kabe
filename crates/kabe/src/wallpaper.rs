@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use crate::aa::Aa;
 use crate::manifest;
+use crate::passes::Passes;
 use crate::picture::Picture;
 use crate::render::{self, Renderer, STILL_FORMAT};
 use crate::settings::Values;
@@ -22,6 +23,7 @@ pub struct Wallpaper {
     lines: Vec<Line>,
     pictures: Vec<Picture>,
     audio: bool,
+    passes: Passes,
     fps: Option<NonZeroU32>,
     notes: Vec<String>,
 }
@@ -59,6 +61,13 @@ impl Wallpaper {
         })?;
         let text =
             std::fs::read_to_string(&shader).map_err(|e| format!("cannot read {name}: {e}"))?;
+        // The files of a wallpaper are beside its manifest, or beside a shader with none.
+        let folder = manifest::of(&origin).unwrap_or_else(|| origin.clone());
+        let mut passes = manifest.as_ref().map(manifest::Manifest::passes);
+        let mut passes = passes.take().unwrap_or_default();
+        if language == Language::Hlsl || !passes.list.is_empty() || passes.common.is_some() {
+            passes.read(folder.parent().unwrap_or(Path::new("")), &text)?;
+        }
         let (defines, lines, pictures, audio, fps) = manifest
             .map(|m| (m.values(language), m.lines(), m.pictures(), m.audio, m.fps))
             .unwrap_or_default();
@@ -71,14 +80,13 @@ impl Wallpaper {
             lines,
             pictures,
             audio,
+            passes,
             fps,
             notes,
         };
-        shader::validate(wallpaper.source())
+        let built = shader::build(wallpaper.source(), Aa::Off)
             .map_err(|e| format!("{}: {e}", wallpaper.shader.display()))?;
-        if let Ok(built) = shader::build(wallpaper.source(), Aa::Off) {
-            wallpaper.notes.extend(built.notes);
-        }
+        wallpaper.notes.extend(built.notes);
         Ok(wallpaper)
     }
 
@@ -112,6 +120,7 @@ impl Wallpaper {
             lines: &self.lines,
             pictures: &self.pictures,
             audio: self.audio,
+            passes: &self.passes,
         }
     }
 

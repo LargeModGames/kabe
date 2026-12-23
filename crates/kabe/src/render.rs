@@ -6,7 +6,8 @@ use std::sync::Arc;
 
 use crate::aa::{self, Aa, Post};
 use crate::audio;
-use crate::hlsl::{self, Resource, Slot};
+use crate::graph::{Graph, Host};
+use crate::hlsl::{GROUP, PICTURE};
 use crate::lyrics;
 use crate::media::{self, Cover};
 use crate::picture::{self, Picture};
@@ -84,10 +85,18 @@ pub fn open(backends: wgpu::Backends) -> Result<Gpu, String> {
         ..Default::default()
     }))
     .map_err(|e| format!("cannot find a graphics adapter: {e}"))?;
-    let (device, queue) =
-        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-            .map_err(|e| format!("cannot open the graphics adapter: {e}"))?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_features: features(&adapter),
+        ..Default::default()
+    }))
+    .map_err(|e| format!("cannot open the graphics adapter: {e}"))?;
     Ok((instance, adapter, device, queue))
+}
+
+/// The optional features of `adapter` that a renderer uses.
+#[must_use]
+pub fn features(adapter: &wgpu::Adapter) -> wgpu::Features {
+    adapter.features() & wgpu::Features::FLOAT32_FILTERABLE
 }
 
 /// The texture format of a renderer that makes stills.
@@ -103,11 +112,10 @@ pub struct Renderer {
     pipeline: wgpu::RenderPipeline,
     uniform_buffer: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
-    /// What the shader declares itself. Only an HLSL shader has it.
-    own: Option<Own>,
+    /// The passes before the shader, and what it reads itself.
+    graph: Graph,
     /// The spectrum and the waveform of the sound, see [`audio::Frame::texture`].
     audio_texture: wgpu::Texture,
-    audio_sampler: wgpu::Sampler,
     /// The shader reads the playing track.
     media: bool,
     /// The wallpaper reacts to the sound.
@@ -121,106 +129,12 @@ pub struct Renderer {
     area: Area,
     /// The area of the last frame in its pixels.
     drawn: [f32; 4],
+    /// The method of the settings.
+    wanted: Aa,
+    /// The method that fits the wallpaper.
     aa: Aa,
     /// The passes after the shader of `aa`. Off and SSAA have none.
     post: Option<Post>,
-}
-
-/// The bind group of the resources that an HLSL shader declares.
-#[derive(Debug)]
-struct Own {
-    layout: wgpu::BindGroupLayout,
-    group: wgpu::BindGroup,
-    /// Each constant buffer with its bytes and the values that a frame writes.
-    buffers: Vec<(wgpu::Buffer, Vec<u8>, Vec<Slot>)>,
-}
-
-impl Own {
-    fn new(
-        device: &wgpu::Device,
-        resources: Vec<(u32, Resource)>,
-        audio: &wgpu::Texture,
-        sampler: &wgpu::Sampler,
-    ) -> Option<Self> {
-        if resources.is_empty() {
-            return None;
-        }
-        let audio = audio.create_view(&wgpu::TextureViewDescriptor::default());
-        let blank = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("kabe-blank"),
-            size: wgpu::Extent3d::default(),
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        });
-        let blank = blank.create_view(&wgpu::TextureViewDescriptor::default());
-        let mut buffers = Vec::new();
-        let mut places = Vec::new();
-        for (binding, resource) in resources {
-            let view = if resource == Resource::Sound {
-                &audio
-            } else {
-                &blank
-            };
-            let (ty, buffer) = match resource {
-                Resource::Buffer(bytes, slots) => {
-                    let size = bytes.len() as u64;
-                    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-                        label: Some("kabe-constants"),
-                        size,
-                        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                        mapped_at_creation: false,
-                    });
-                    buffers.push((buffer, bytes, slots));
-                    let ty = wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: NonZeroU64::new(size),
-                    };
-                    (ty, Some(buffers.len() - 1))
-                }
-                Resource::Sound | Resource::Blank => (PICTURE, None),
-                Resource::Sampler => (SAMPLER, None),
-            };
-            places.push((fragment(binding, ty), buffer, view));
-        }
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("kabe-own-layout"),
-            entries: &places.iter().map(|(entry, ..)| *entry).collect::<Vec<_>>(),
-        });
-        let entries: Vec<_> = places
-            .iter()
-            .map(|(entry, buffer, view)| wgpu::BindGroupEntry {
-                binding: entry.binding,
-                resource: match (buffer, entry.ty) {
-                    (Some(buffer), _) => buffers[*buffer].0.as_entire_binding(),
-                    (None, SAMPLER) => wgpu::BindingResource::Sampler(sampler),
-                    _ => wgpu::BindingResource::TextureView(view),
-                },
-            })
-            .collect();
-        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("kabe-own"),
-            layout: &layout,
-            entries: &entries,
-        });
-        Some(Self {
-            layout,
-            group,
-            buffers,
-        })
-    }
-
-    /// Writes the values of one frame. `kabe` is the packed `struct Kabe`.
-    fn write(&mut self, queue: &wgpu::Queue, kabe: &[u8; shader::UNIFORM_SIZE]) {
-        for (buffer, bytes, slots) in &mut self.buffers {
-            hlsl::fill(bytes, slots, kabe);
-            queue.write_buffer(buffer, 0, bytes);
-        }
-    }
 }
 
 /// The part of the picture that no bar of the system covers, such as the taskbar: left, top,
@@ -297,7 +211,9 @@ impl Renderer {
         source: Source<'_>,
         aa: Aa,
     ) -> Result<Self, RenderError> {
-        shader::validate(source)?;
+        let wanted = aa;
+        let aa = fitting(source, aa);
+        let mut built = shader::build(source, aa)?;
 
         let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("kabe-uniforms"),
@@ -360,10 +276,17 @@ impl Renderer {
                 },
             ],
         });
-        let built = shader::build(source, aa)?;
-        let own = Own::new(&device, built.resources, &audio_texture, &audio_sampler);
-        let layouts = (&bind_group_layout, own.as_ref().map(|own| &own.layout));
-        let pipeline = create_pipeline(&device, layouts, format, source.language, built.text)?;
+        let graph = make_graph(&device, &queue, &audio_texture, source, &mut built)?;
+        let layouts = (&bind_group_layout, graph.layout());
+        let pipeline = checked(&device, || {
+            Ok(create_pipeline(
+                &device,
+                layouts,
+                format,
+                source.language,
+                built.text,
+            ))
+        })?;
         let post = Post::new(&device, &queue, format, aa);
 
         let mut renderer = Self {
@@ -374,9 +297,8 @@ impl Renderer {
             pipeline,
             uniform_buffer,
             bind_group,
-            own,
+            graph,
             audio_texture,
-            audio_sampler,
             media: reads_media(source),
             audio: source.audio,
             lines: Vec::new(),
@@ -385,6 +307,7 @@ impl Renderer {
             picture_layer: None,
             area: Area::WHOLE,
             drawn: [0.0; 4],
+            wanted,
             aa,
             post,
         };
@@ -440,18 +363,25 @@ impl Renderer {
 
     /// Replaces the active wallpaper shader after validating the new source.
     pub fn set_shader(&mut self, source: Source<'_>) -> Result<(), RenderError> {
-        shader::validate(source)?;
-        let built = shader::build(source, self.aa)?;
-        let (audio, sampler) = (&self.audio_texture, &self.audio_sampler);
-        let own = Own::new(&self.device, built.resources, audio, sampler);
-        self.pipeline = create_pipeline(
-            &self.device,
-            (&self.bind_group_layout, own.as_ref().map(|own| &own.layout)),
-            self.format,
-            source.language,
-            built.text,
-        )?;
-        self.own = own;
+        let aa = fitting(source, self.wanted);
+        let mut built = shader::build(source, aa)?;
+        let (device, queue) = (&self.device, &self.queue);
+        let graph = make_graph(device, queue, &self.audio_texture, source, &mut built)?;
+        let layouts = (&self.bind_group_layout, graph.layout());
+        self.pipeline = checked(device, || {
+            Ok(create_pipeline(
+                device,
+                layouts,
+                self.format,
+                source.language,
+                built.text,
+            ))
+        })?;
+        self.graph = graph;
+        if aa != self.aa {
+            self.post = Post::new(device, queue, self.format, aa);
+            self.aa = aa;
+        }
         if let Some(post) = &mut self.post {
             post.reset();
         }
@@ -469,6 +399,12 @@ impl Renderer {
     /// point of the shader, so the answer says if it must be set again with
     /// [`Renderer::set_shader`].
     pub fn set_aa(&mut self, aa: Aa) -> bool {
+        self.wanted = aa;
+        let aa = if self.graph.is_empty() {
+            aa
+        } else {
+            without_points(aa)
+        };
         if aa == self.aa {
             return false;
         }
@@ -558,11 +494,15 @@ impl Renderer {
             write_audio(&self.queue, &self.audio_texture, sound);
             sound.levels
         });
-        let bytes = shader::pack_uniforms(uniforms, media, area, levels);
+        // A shader with passes starts its textures at frame 0.
+        let frame = if self.graph.is_empty() {
+            uniforms.frame
+        } else {
+            self.graph.frame(size)
+        };
+        let uniforms = Uniforms { frame, ..*uniforms };
+        let bytes = shader::pack_uniforms(&uniforms, media, area, levels);
         self.queue.write_buffer(&self.uniform_buffer, 0, &bytes);
-        if let Some(own) = &mut self.own {
-            own.write(&self.queue, &bytes);
-        }
         if let Some(layer) = &mut self.picture_layer {
             layer.prepare(&self.device, &self.queue, &self.pictures, size, area, cover);
         }
@@ -583,13 +523,15 @@ impl Renderer {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("kabe-frame"),
             });
+        self.graph
+            .encode(&self.device, &self.queue, &mut encoder, size, &bytes);
         {
             let clear = wgpu::LoadOp::Clear(wgpu::Color::BLACK);
             let mut pass = aa::begin(&mut encoder, &[&scene], clear);
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.bind_group, &[]);
-            if let Some(own) = &self.own {
-                pass.set_bind_group(hlsl::GROUP, &own.group, &[]);
+            if let Some(group) = self.graph.group(&self.device) {
+                pass.set_bind_group(GROUP, group, &[]);
             }
             pass.draw(0..3, 0..1);
             if self.post.is_none() {
@@ -636,10 +578,8 @@ impl Renderer {
         let validation_scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let texture = offscreen(&self.device, size, self.format);
         let cover = self.cover();
-        // A still draws the test sound, and never starts the capture.
-        let sound = self.audio.then(|| audio::test(uniforms.time));
         let pixels = self
-            .render_with(&texture, uniforms, cover, sound.as_ref())
+            .run_up(&texture, uniforms, cover)
             .and_then(|()| read_pixels(&self.device, &self.queue, &texture));
         let validation_err = pollster::block_on(validation_scope.pop());
         let internal_err = pollster::block_on(internal_scope.pop());
@@ -649,14 +589,85 @@ impl Renderer {
         }
         pixels
     }
+
+    /// Draws the frame of a still, after those that the passes of the wallpaper need for it.
+    fn run_up(
+        &mut self,
+        texture: &wgpu::Texture,
+        uniforms: &Uniforms,
+        cover: Option<Arc<Cover>>,
+    ) -> Result<(), RenderError> {
+        if !self.graph.is_empty() {
+            self.graph.restart();
+        }
+        for before in (0..=self.graph.run_up(uniforms.time)).rev() {
+            let uniforms = Uniforms {
+                time: uniforms.time - before as f32 / 60.0,
+                ..*uniforms
+            };
+            // A still draws the test sound, and never starts the capture.
+            let sound = self.audio.then(|| audio::test(uniforms.time));
+            self.render_with(texture, &uniforms, cover.clone(), sound.as_ref())?;
+            // The frames must not pile up in memory.
+            if before % 32 == 1 {
+                let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+            }
+        }
+        Ok(())
+    }
 }
 
-/// A picture that the shader can sample, in a bind group layout.
-const PICTURE: wgpu::BindingType = wgpu::BindingType::Texture {
-    sample_type: wgpu::TextureSampleType::Float { filterable: true },
-    view_dimension: wgpu::TextureViewDimension::D2,
-    multisampled: false,
-};
+/// The method that fits a wallpaper: with passes, the points of a pixel in the last shader
+/// would not smooth the scene.
+fn fitting(source: Source<'_>, aa: Aa) -> Aa {
+    if source.passes.list.is_empty() {
+        aa
+    } else {
+        without_points(aa)
+    }
+}
+
+fn without_points(aa: Aa) -> Aa {
+    match aa {
+        Aa::Ssaa | Aa::Taa => Aa::Off,
+        aa => aa,
+    }
+}
+
+/// Makes the passes of a wallpaper, and tries them once with a small picture. The commands of
+/// the trial are never sent, so another thread than the one that draws can do it.
+fn make_graph(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    audio: &wgpu::Texture,
+    source: Source<'_>,
+    built: &mut shader::Built,
+) -> Result<Graph, RenderError> {
+    let programs = std::mem::take(&mut built.programs);
+    let resources = std::mem::take(&mut built.resources);
+    checked(device, || {
+        let mut graph = Graph::new(&Host { device, audio }, source.passes, programs, resources)
+            .map_err(RenderError::Pipeline)?;
+        if !graph.is_empty() {
+            let mut encoder = device.create_command_encoder(&Default::default());
+            // One step for the simulations.
+            let step = Uniforms {
+                resolution: [64.0, 36.0],
+                mouse: [0.0; 2],
+                time: 0.0,
+                delta: 1.0 / 60.0,
+                frame: 0,
+                date: [0.0; 4],
+            };
+            let kabe = shader::pack_uniforms(&step, [0.0; 4], [0.0; 4], [0.0; 10]);
+            graph.encode(device, queue, &mut encoder, [64, 36], &kabe);
+            let _ = encoder.finish();
+            graph.restart();
+        }
+        Ok(graph)
+    })
+}
+
 /// A linear sampler in a bind group layout.
 const SAMPLER: wgpu::BindingType = wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering);
 
@@ -683,9 +694,31 @@ fn write_audio(queue: &wgpu::Queue, texture: &wgpu::Texture, sound: &audio::Fram
     );
 }
 
-/// The shader text names the `media` uniform. Only then does the reader of the track start.
+/// A shader text names the `media` uniform. Only then does the reader of the track start.
 fn reads_media(source: Source<'_>) -> bool {
-    source.text.contains("kabe.media") || source.text.contains("kabe_media")
+    let files = source.passes.files.values().map(String::as_str);
+    files
+        .chain([source.text])
+        .any(|text| text.contains("kabe.media") || text.contains("kabe_media"))
+}
+
+/// Runs `work`, and gives the error that the graphics device finds in it.
+fn checked<T>(
+    device: &wgpu::Device,
+    work: impl FnOnce() -> Result<T, RenderError>,
+) -> Result<T, RenderError> {
+    let oom_scope = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    let internal_scope = device.push_error_scope(wgpu::ErrorFilter::Internal);
+    let validation_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let done = work();
+    // Pop in reverse push order before checking so every scope closes cleanly.
+    let validation_err = pollster::block_on(validation_scope.pop());
+    let internal_err = pollster::block_on(internal_scope.pop());
+    let oom_err = pollster::block_on(oom_scope.pop());
+    match validation_err.or(internal_err).or(oom_err) {
+        Some(err) => Err(RenderError::Pipeline(err.to_string())),
+        None => done,
+    }
 }
 
 /// A texture that a renderer can draw into and that can be read back.
@@ -772,12 +805,8 @@ fn create_pipeline(
     format: wgpu::TextureFormat,
     language: Language,
     text: String,
-) -> Result<wgpu::RenderPipeline, RenderError> {
+) -> wgpu::RenderPipeline {
     let text = text.into();
-    let oom_scope = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-    let internal_scope = device.push_error_scope(wgpu::ErrorFilter::Internal);
-    let validation_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-
     let layouts = [Some(kabe), own];
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("kabe-pipeline-layout"),
@@ -799,7 +828,7 @@ fn create_pipeline(
             },
         },
     });
-    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("kabe-pipeline"),
         layout: Some(&layout),
         vertex: wgpu::VertexState {
@@ -819,17 +848,7 @@ fn create_pipeline(
         }),
         multiview_mask: None,
         cache: None,
-    });
-
-    // Pop in reverse push order before checking so every scope closes cleanly.
-    let validation_err = pollster::block_on(validation_scope.pop());
-    let internal_err = pollster::block_on(internal_scope.pop());
-    let oom_err = pollster::block_on(oom_scope.pop());
-
-    if let Some(err) = validation_err.or(internal_err).or(oom_err) {
-        return Err(RenderError::Pipeline(err.to_string()));
-    }
-    Ok(pipeline)
+    })
 }
 
 #[cfg(test)]
@@ -881,8 +900,11 @@ mod tests {
                     }))
                     .ok()?;
                 let (device, queue) =
-                    pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-                        .ok()?;
+                    pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                        required_features: features(&adapter),
+                        ..Default::default()
+                    }))
+                    .ok()?;
                 Some(Mutex::new(TestGpu { device, queue }))
             })
             .as_ref()?;
@@ -1551,6 +1573,289 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         assert_eq!(at(20, 4), [0, 0, 0, 255]);
         assert_eq!(at(28, 12), [0, 0, 0, 255]);
         assert!(draw(None).iter().all(|pixel| *pixel == [0, 0, 0, 255]));
+    }
+
+    /// Draws a wallpaper with passes at `time` seconds. `files` are the files of its passes.
+    fn draw_passes(
+        gpu: &TestGpu,
+        manifest: &str,
+        files: &[(&str, &str)],
+        picture: Source<'_>,
+        size: [u32; 2],
+        time: f32,
+    ) -> Result<Vec<[u8; 4]>, RenderError> {
+        let manifest = crate::manifest::parse(manifest).unwrap();
+        let mut passes = manifest.passes();
+        let files = files.iter().map(|(name, text)| (*name, *text));
+        passes.files = files.map(|(n, t)| (n.to_string(), t.to_string())).collect();
+        let source = Source {
+            passes: &passes,
+            ..picture
+        };
+        let (device, queue) = (gpu.device.clone(), gpu.queue.clone());
+        let mut renderer = Renderer::new(device, queue, STILL_FORMAT, source)?;
+        let uniforms = Uniforms {
+            resolution: size.map(|side| side as f32),
+            mouse: [0.0; 2],
+            time,
+            delta: 1.0 / 60.0,
+            frame: 0,
+            date: [0.0; 4],
+        };
+        let pixels = renderer.still(size, &uniforms)?;
+        Ok(pixels.as_chunks::<4>().0.to_vec())
+    }
+
+    #[test]
+    fn a_glsl_buffer_reads_its_last_frame_and_keeps_its_rows() {
+        let Some(gpu) = shared_gpu() else {
+            eprintln!("skipping GPU test: no adapter available");
+            return;
+        };
+        let manifest = r#"
+            shader = "image.glsl"
+            common = "common.glsl"
+            bind = { iChannel0 = "a" }
+            [texture.a]
+            [[pass]]
+            file = "a.glsl"
+            to = "a"
+            bind = { iChannel0 = "a.previous" }
+        "#;
+        // The red value counts the frames, and the green one has the row from the bottom.
+        let a = "void mainImage(out vec4 c, in vec2 p) {
+            float last = iFrame == 0 ? 0.0 : texelFetch(iChannel0, ivec2(p), 0).r + 1.0;
+            c = vec4(last, p.y, iChannelResolution[0].x, 0.25);
+        }";
+        let image = "void mainImage(out vec4 c, in vec2 p) {
+            vec4 a = texelFetch(iChannel0, ivec2(p), 0);
+            c = vec4(a.r * PART, a.g * PART, (a.b + a.a) * PART, 1.0);
+        }";
+        let files = [("a.glsl", a), ("common.glsl", "#define PART (1.0 / 255.0)")];
+        let picture = Source::glsl(image);
+        let pixels = draw_passes(&gpu, manifest, &files, picture, [4, 3], 0.5).unwrap();
+        // Thirty frames before the still. The first row is the one at the top.
+        assert_eq!(pixels[0], [30, 2, 4, 255]);
+        assert_eq!(pixels[11], [30, 0, 4, 255]);
+    }
+
+    #[test]
+    fn a_new_size_and_a_new_shader_start_the_buffers_again() {
+        let Some(gpu) = shared_gpu() else {
+            eprintln!("skipping GPU test: no adapter available");
+            return;
+        };
+        let passes = |text: &str| {
+            let manifest = "shader = \"i.glsl\"\nbind = { iChannel0 = \"a\" }\n[texture.a]\n\
+                [[pass]]\nfile = \"a.glsl\"\nto = \"a\"\nbind = { iChannel0 = \"a.previous\" }";
+            let mut passes = crate::manifest::parse(manifest).unwrap().passes();
+            passes.files.insert("a.glsl".to_string(), text.to_string());
+            passes
+        };
+        let count = |step: &str| {
+            passes(&format!(
+                "void mainImage(out vec4 c, in vec2 p) {{ c = iFrame == 0 ? vec4(0.0)
+                 : texelFetch(iChannel0, ivec2(p), 0) + {step} / 255.0; }}"
+            ))
+        };
+        let (one, ten) = (count("1.0"), count("10.0"));
+        let image = Source::glsl(
+            "void mainImage(out vec4 c, in vec2 p) { c = texelFetch(iChannel0, ivec2(p), 0); }",
+        );
+        let source = |passes| Source { passes, ..image };
+        let (device, queue) = (&gpu.device, &gpu.queue);
+        let mut renderer =
+            Renderer::new(device.clone(), queue.clone(), STILL_FORMAT, source(&one)).unwrap();
+        let draw = |renderer: &mut Renderer, size: [u32; 2], frames: u32| {
+            let target = offscreen(device, size, STILL_FORMAT);
+            for _ in 0..frames {
+                let uniforms = Uniforms {
+                    resolution: size.map(|side| side as f32),
+                    mouse: [0.0; 2],
+                    time: 0.0,
+                    delta: 0.0,
+                    frame: 500,
+                    date: [0.0; 4],
+                };
+                renderer.render(&target, &uniforms).unwrap();
+            }
+            read_rgba8_pixels(device, queue, &target)[0][0]
+        };
+        assert_eq!(draw(&mut renderer, [4, 4], 6), 5);
+        assert_eq!(draw(&mut renderer, [8, 4], 3), 2);
+        assert_eq!(draw(&mut renderer, [8, 4], 3), 5);
+        renderer.set_shader(source(&ten)).unwrap();
+        assert_eq!(draw(&mut renderer, [8, 4], 3), 20);
+        // A wallpaper with no passes, and a shader that cannot draw.
+        let plain = Source::glsl("void mainImage(out vec4 c, in vec2 p) { c = vec4(1.0); }");
+        renderer.set_shader(plain).unwrap();
+        assert_eq!(draw(&mut renderer, [8, 4], 1), 255);
+        assert!(renderer.set_shader(source(&passes("nothing"))).is_err());
+        assert_eq!(draw(&mut renderer, [8, 4], 1), 255);
+    }
+
+    #[test]
+    fn compute_passes_step_a_buffer_and_make_the_mip_levels() {
+        let Some(gpu) = shared_gpu() else {
+            eprintln!("skipping GPU test: no adapter available");
+            return;
+        };
+        let manifest = r#"
+            shader = "image.hlsl"
+            [buffer.cells]
+            count = 4
+            [texture.shape]
+            size = [4, 4]
+            mips = 3
+            [[pass]]
+            file = "cells.hlsl"
+            compute = "Seed"
+            bind = { after = "cells" }
+            once = true
+            [[pass]]
+            file = "cells.hlsl"
+            compute = "Step"
+            bind = { before = "cells.previous", after = "cells" }
+            simulate = true
+            repeat = 2
+            [[pass]]
+            file = "shape.hlsl"
+            compute = "Fill"
+            bind = { result = "shape.mip" }
+            [[pass]]
+            file = "shape.hlsl"
+            pixel = "Smaller"
+            to = "shape.mip"
+            bind = { source = "shape.above" }
+            mips = "shape"
+        "#;
+        let cells = r#"
+            struct Cell { float count; float3 place; };
+            StructuredBuffer<Cell> before;
+            RWStructuredBuffer<Cell> after;
+            [numthreads(4, 1, 1)] void Seed(uint3 id : SV_DispatchThreadID) {
+                after[id.x].count = 10 * id.x;
+                after[id.x].place = 1;
+            }
+            [numthreads(4, 1, 1)] void Step(uint3 id : SV_DispatchThreadID) {
+                after[id.x].count = before[id.x].count + 1;
+                after[id.x].place = before[id.x].place;
+            }
+        "#;
+        let shape = "
+            RWTexture2D<float4> result;
+            [numthreads(8, 8, 1)] void Fill(uint3 id : SV_DispatchThreadID) {
+                result[id.xy] = id.x < 2 ? 0.4 : 0;
+            }
+            Texture2D source;
+            SamplerState linearClamp;
+            float4 Smaller(float4 p : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+                return source.Sample(linearClamp, uv);
+            }
+        ";
+        let image = "
+            struct Cell { float count; float3 place; };
+            StructuredBuffer<Cell> cells;
+            Texture2D shape;
+            SamplerState pointClamp;
+            float4 main(float4 p : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+                float small = shape.SampleLevel(pointClamp, uv, 2).r;
+                float middle = shape.SampleLevel(pointClamp, uv, 1).r;
+                return float4(cells[(uint)p.x].count / 255, small, middle, 1);
+            }
+        ";
+        let files = [("cells.hlsl", cells), ("shape.hlsl", shape)];
+        let picture = Source {
+            language: Language::Hlsl,
+            ..Source::glsl(image)
+        };
+        // Half a second is 31 frames with the still. Each has one step with two runs.
+        let pixels = draw_passes(&gpu, manifest, &files, picture, [4, 1], 0.5).unwrap();
+        assert_eq!(pixels[0], [62, 51, 102, 255]);
+        assert_eq!(pixels[3], [92, 51, 0, 255]);
+        // At the start the seed has one step.
+        let pixels = draw_passes(&gpu, manifest, &files, picture, [4, 1], 0.0).unwrap();
+        assert_eq!(pixels[1][0], 12);
+    }
+
+    #[test]
+    fn a_vertex_pass_draws_with_depth_and_a_blend_adds() {
+        let Some(gpu) = shared_gpu() else {
+            eprintln!("skipping GPU test: no adapter available");
+            return;
+        };
+        let manifest = r#"
+            shader = "image.hlsl"
+            [texture.scene]
+            [texture.depth]
+            format = "depth32float"
+            [[pass]]
+            file = "scene.hlsl"
+            pixel = "Ground"
+            to = "scene"
+            [[pass]]
+            file = "scene.hlsl"
+            vertex = "Corner"
+            pixel = "Paint"
+            to = "scene"
+            depth = "depth"
+            draw = { vertices = 6, instances = 2 }
+            [[pass]]
+            file = "scene.hlsl"
+            pixel = "Light"
+            to = "scene"
+            blend = "add"
+        "#;
+        // Two squares on the left half. The first one is nearer and covers the second one.
+        let scene = "
+            float4 Ground() : SV_Target { return float4(0, 0, 0.2, 1); }
+            struct V { float4 place : SV_Position; nointerpolation uint which : WHICH; };
+            V Corner(uint id : SV_VertexID, uint which : SV_InstanceID) {
+                float2 corner = float2(id % 3 == 1 || id == 5, id % 3 == 2 || id == 3);
+                V v;
+                v.place = float4(corner.x - 1, corner.y * 2 - 1, which ? 0.8 : 0.4, 1);
+                v.which = which;
+                return v;
+            }
+            float4 Paint(V v) : SV_Target { return v.which ? float4(0, 1, 0, 1) : float4(1, 0, 0, 1); }
+            float4 Light() : SV_Target { return float4(0, 0.4, 0, 0); }
+        ";
+        let image = "Texture2D<float4> scene;
+            float4 main(float4 p : SV_Position) : SV_Target { return scene[(uint2)p.xy]; }";
+        let picture = Source {
+            language: Language::Hlsl,
+            ..Source::glsl(image)
+        };
+        let files = [("scene.hlsl", scene)];
+        let pixels = draw_passes(&gpu, manifest, &files, picture, [4, 4], 0.0).unwrap();
+        assert_eq!(pixels[4], [255, 102, 0, 255]);
+        assert_eq!(pixels[7], [0, 102, 51, 255]);
+    }
+
+    #[test]
+    fn an_error_of_the_device_in_a_pass_is_found_before_the_first_frame() {
+        let Some(gpu) = shared_gpu() else {
+            eprintln!("skipping GPU test: no adapter available");
+            return;
+        };
+        // More layers than a texture can have.
+        let manifest = r#"
+            shader = "image.hlsl"
+            [texture.a]
+            size = [4, 4, 100000]
+            [[pass]]
+            file = "a.hlsl"
+            compute = "main"
+            simulate = true
+        "#;
+        let a = "RWTexture2DArray<float4> a;
+            [numthreads(1, 1, 1)] void main() { a[uint3(0, 0, 0)] = 1; }";
+        let picture = Source {
+            language: Language::Hlsl,
+            ..Source::glsl("float4 main() : SV_Target { return 1; }")
+        };
+        let drawn = draw_passes(&gpu, manifest, &[("a.hlsl", a)], picture, [4, 4], 0.0);
+        assert!(matches!(drawn, Err(RenderError::Pipeline(_))), "{drawn:?}");
     }
 
     #[test]

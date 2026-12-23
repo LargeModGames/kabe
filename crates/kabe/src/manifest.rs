@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+use crate::passes::{self, Passes};
 use crate::picture;
 use crate::settings::{Values, plain_path};
 use crate::shader::Language;
@@ -43,6 +44,26 @@ pub struct Manifest {
     /// The most frames in a second that the wallpaper needs. A monitor with a higher frame
     /// limit draws it at this rate.
     pub fps: Option<NonZeroU32>,
+    /// The names that the shader has for the textures and buffers of the passes.
+    #[serde(default)]
+    pub bind: BTreeMap<String, String>,
+    /// The file that goes before the text of each GLSL shader.
+    pub common: Option<String>,
+    /// The shaders that run before the shader of the picture.
+    #[serde(default)]
+    pub pass: Vec<passes::Pass>,
+    /// The textures that the shaders share.
+    #[serde(default)]
+    pub texture: BTreeMap<String, passes::Texture>,
+    /// The buffers that the shaders share.
+    #[serde(default)]
+    pub buffer: BTreeMap<String, passes::Buffer>,
+    /// How the samplers of the shaders read.
+    #[serde(default)]
+    pub sampler: BTreeMap<String, passes::Sampler>,
+    /// Where the picture is seen from.
+    #[serde(default)]
+    pub camera: passes::Camera,
 }
 
 /// A table `[[picture]]`: one picture over the shader.
@@ -221,6 +242,21 @@ impl Manifest {
             .collect()
     }
 
+    /// The passes, without the text of their files.
+    #[must_use]
+    pub fn passes(&self) -> Passes {
+        Passes {
+            list: self.pass.clone(),
+            textures: self.texture.clone(),
+            buffers: self.buffer.clone(),
+            samplers: self.sampler.clone(),
+            camera: self.camera,
+            bind: self.bind.clone(),
+            common: self.common.clone(),
+            files: BTreeMap::new(),
+        }
+    }
+
     /// The colour that a `[[text]]` table names: `"#rrggbb"`, or a colour of `[define]`.
     fn colour(&self, name: &str) -> Option<[u8; 3]> {
         match self.define.get(name) {
@@ -260,6 +296,7 @@ impl Manifest {
 pub fn parse(text: &str) -> Result<Manifest, String> {
     let manifest: Manifest = toml::from_str(text).map_err(|e| e.to_string())?;
     plain_path(&manifest.shader)?;
+    manifest.passes().check()?;
     for (name, value) in &manifest.define {
         check("[define]", name, *value)?;
     }

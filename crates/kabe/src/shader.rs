@@ -1,5 +1,6 @@
 //! Contract between kabe and a wallpaper shader.
 
+use std::collections::BTreeMap;
 use std::fmt::{self, Write};
 use std::path::Path;
 use std::time::Duration;
@@ -9,6 +10,7 @@ use wgpu::naga;
 
 use crate::aa::Aa;
 use crate::hlsl;
+use crate::passes::{self, Passes, Program};
 use crate::picture::Picture;
 use crate::text::Line;
 
@@ -47,8 +49,14 @@ impl Language {
     }
 
     /// The kabe text after the user text: the entry point, which draws the points of `aa`
-    /// in each pixel.
-    fn postlude(self, aa: Aa) -> String {
+    /// in each pixel of a picture.
+    fn postlude(self, goal: Goal) -> String {
+        let aa = match goal {
+            Goal::Picture(aa) => aa,
+            Goal::Buffer => {
+                return format!("\nvoid main() {{{GLSL_VALUES}{GLSL_BUFFER}");
+            }
+        };
         let count = match aa {
             Aa::Ssaa => "4",
             _ => "1",
@@ -62,8 +70,8 @@ impl Language {
             _ => "vec2(0.0)",
         };
         match self {
-            Self::Wgsl | Self::Hlsl => WGSL_POSTLUDE,
-            Self::Glsl => GLSL_POSTLUDE,
+            Self::Wgsl | Self::Hlsl => WGSL_POSTLUDE.to_string(),
+            Self::Glsl => format!("\nvoid main() {{{GLSL_VALUES}{GLSL_PICTURE}"),
         }
         .replace("COUNT", count)
         .replace("OFFSET", offset)
@@ -102,6 +110,8 @@ pub struct Source<'a> {
     pub pictures: &'a [Picture],
     /// The shader reacts to the sound the computer plays.
     pub audio: bool,
+    /// What runs before the shader, and the files that it includes.
+    pub passes: &'a Passes,
 }
 
 impl<'a> Source<'a> {
@@ -115,6 +125,7 @@ impl<'a> Source<'a> {
             lines: &[],
             pictures: &[],
             audio: false,
+            passes: &passes::NONE,
         }
     }
 
@@ -128,6 +139,7 @@ impl<'a> Source<'a> {
             lines: &[],
             pictures: &[],
             audio: false,
+            passes: &passes::NONE,
         }
     }
 
@@ -141,6 +153,7 @@ impl<'a> Source<'a> {
             lines: &[],
             pictures: &[],
             audio: false,
+            passes: &passes::NONE,
         }
     }
 
@@ -148,9 +161,22 @@ impl<'a> Source<'a> {
     /// and pictures can differ.
     #[must_use]
     pub fn same_shader(&self, other: &Self) -> bool {
-        (self.language, self.defines, self.text, self.audio)
-            == (other.language, other.defines, other.text, other.audio)
+        let own = (self.language, self.defines, self.text, self.audio);
+        own == (other.language, other.defines, other.text, other.audio)
+            && self.passes == other.passes
     }
+}
+
+/// The names of the textures that a GLSL shader reads.
+pub(crate) const CHANNELS: [&str; 4] = ["iChannel0", "iChannel1", "iChannel2", "iChannel3"];
+
+/// Where a shader draws.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Goal {
+    /// The picture, with the points of this method in each pixel.
+    Picture(Aa),
+    /// A texture for a later pass. Its first row is the bottom, as in Shadertoy.
+    Buffer,
 }
 
 /// Byte size of the packed `struct Kabe` uniform buffer.
@@ -238,17 +264,9 @@ vec4 iDate;
 vec4 iArea;
 ";
 
-/// GLSL text after the user shader, as [`WGSL_POSTLUDE`]. Shadertoy has its origin at the
-/// bottom left and draws each pixel opaque.
-const GLSL_POSTLUDE: &str = "
-void main() {
-    vec2 kabe_ssaa[4] = vec2[4](
-        vec2(-0.125, -0.375), vec2(0.375, -0.125), vec2(0.125, 0.375), vec2(-0.375, 0.125)
-    );
-    vec2 kabe_taa[8] = vec2[8](
-        vec2(0.0, -0.16667), vec2(-0.25, 0.16667), vec2(0.25, -0.38889), vec2(-0.375, -0.05556),
-        vec2(0.125, 0.27778), vec2(-0.125, -0.27778), vec2(0.375, 0.05556), vec2(-0.4375, 0.38889)
-    );
+/// The start of the GLSL entry point after the user shader: the values of Shadertoy, which
+/// has its origin at the bottom left.
+const GLSL_VALUES: &str = "
     iResolution = vec3(kabe_resolution, 1.0);
     iTime = kabe_time;
     iTimeDelta = kabe_delta;
@@ -256,6 +274,26 @@ void main() {
     iMouse = vec4(kabe_mouse.x, kabe_resolution.y - kabe_mouse.y, 0.0, 0.0);
     iDate = vec4(kabe_date.x, kabe_date.y - 1.0, kabe_date.zw);
     iArea = vec4(kabe_area.x, kabe_resolution.y - kabe_area.w, kabe_area.z, kabe_resolution.y - kabe_area.y);
+";
+
+/// The end of the entry point of a GLSL shader that draws a texture for a later pass.
+const GLSL_BUFFER: &str = "\
+    vec4 kabe_out = vec4(0.0);
+    mainImage(kabe_out, gl_FragCoord.xy);
+    kabe_color = kabe_out;
+}
+";
+
+/// The end of the GLSL entry point of the picture, as [`WGSL_POSTLUDE`]. Shadertoy draws
+/// each pixel opaque.
+const GLSL_PICTURE: &str = "\
+    vec2 kabe_ssaa[4] = vec2[4](
+        vec2(-0.125, -0.375), vec2(0.375, -0.125), vec2(0.125, 0.375), vec2(-0.375, 0.125)
+    );
+    vec2 kabe_taa[8] = vec2[8](
+        vec2(0.0, -0.16667), vec2(-0.25, 0.16667), vec2(0.25, -0.38889), vec2(-0.375, -0.05556),
+        vec2(0.125, 0.27778), vec2(-0.125, -0.27778), vec2(0.375, 0.05556), vec2(-0.4375, 0.38889)
+    );
     vec2 kabe_at = vec2(gl_FragCoord.x, kabe_resolution.y - gl_FragCoord.y);
     vec3 kabe_sum = vec3(0.0);
     for (int kabe_i = 0; kabe_i < COUNT; kabe_i++) {
@@ -335,33 +373,104 @@ impl fmt::Display for ShaderError {
 
 impl std::error::Error for ShaderError {}
 
-/// A wallpaper shader with the kabe text around it: WGSL, or GLSL for a GLSL shader.
+impl ShaderError {
+    /// This error of `file`, which is not the shader of the picture: the message has the place.
+    pub(crate) fn of(self, file: &str) -> Self {
+        let place = match (self.line, self.column) {
+            (Some(line), Some(column)) => format!("{file}, line {line}, column {column}"),
+            (Some(line), None) => format!("{file}, line {line}"),
+            (None, _) => file.to_string(),
+        };
+        Self {
+            line: None,
+            column: None,
+            message: format!("{place}: {}", self.message),
+        }
+    }
+}
+
+/// A checked wallpaper shader with the kabe text around it: WGSL, or GLSL for a GLSL shader.
 pub struct Built {
     /// The text for the graphics API.
     pub text: String,
-    /// What the shader of an HLSL wallpaper reads.
+    /// What the shader reads besides the values of kabe.
     pub(crate) resources: Vec<(u32, hlsl::Resource)>,
+    /// The passes before it.
+    pub(crate) programs: Vec<Program>,
     /// A line for each value of the shader that nothing sets.
     pub notes: Vec<String>,
 }
 
-/// Puts the kabe text of its language around the user wallpaper shader text. The entry
-/// point draws the points of `aa` in each pixel. HLSL becomes WGSL, and only this can fail.
+/// Puts the kabe text of its language around the user wallpaper shader text and checks it
+/// with naga, with the line of an error in the user text. The entry point draws the points
+/// of `aa` in each pixel. HLSL becomes WGSL.
 pub fn build(source: Source<'_>, aa: Aa) -> Result<Built, ShaderError> {
-    if source.language == Language::Hlsl {
-        let module = hlsl::translate(source)?;
-        return Ok(Built {
-            text: module.wgsl + &source.language.postlude(aa),
-            resources: module.resources,
-            notes: module.notes,
-        });
-    }
+    let passes = source.passes;
+    let (programs, mut notes) = passes.build(source)?;
+    let (text, resources) = match source.language {
+        Language::Hlsl => {
+            let module = hlsl::translate(source)?;
+            notes.extend(module.notes);
+            let text = module.wgsl + &source.language.postlude(Goal::Picture(aa));
+            hlsl::check(&text)?;
+            (text, module.resources)
+        }
+        Language::Wgsl if !passes.list.is_empty() || !passes.bind.is_empty() => {
+            return Err(hlsl::error(
+                "the shader of a wallpaper with passes is HLSL or GLSL, not WGSL".to_string(),
+            ));
+        }
+        Language::Wgsl | Language::Glsl => {
+            check(source, &passes.bind, Goal::Picture(aa))?;
+            (
+                text(source, &passes.bind, Goal::Picture(aa)),
+                passes.channels(&passes.bind)?,
+            )
+        }
+    };
+    // Passes share their constant buffers.
+    let mut seen = std::collections::BTreeSet::new();
+    notes.retain(|note| seen.insert(note.clone()));
+    Ok(Built {
+        text,
+        resources,
+        programs,
+        notes,
+    })
+}
+
+/// The kabe text before the values of the wallpaper, with the textures that `bind` names.
+fn head(source: Source<'_>, bind: &BTreeMap<String, String>) -> String {
     let mut text = String::from(source.language.prelude());
+    if !bind.is_empty() {
+        text.push_str("#undef iChannel0\nvec3 iChannelResolution[4];\n");
+    }
+    for (i, name) in CHANNELS.iter().enumerate() {
+        if bind.contains_key(*name) {
+            let (texture, sampler) = (2 * i, 2 * i + 1);
+            let _ = write!(
+                text,
+                "layout(set = 1, binding = {texture}) uniform texture2D kabe_channel{i};
+layout(set = 1, binding = {sampler}) uniform sampler kabe_channel{i}_sampler;
+#define {name} sampler2D(kabe_channel{i}, kabe_channel{i}_sampler)
+"
+            );
+        }
+    }
+    text
+}
+
+/// A WGSL or GLSL shader with the kabe text around it.
+pub(crate) fn text(source: Source<'_>, bind: &BTreeMap<String, String>, goal: Goal) -> String {
+    let mut text = head(source, bind);
     for (name, value) in source.defines {
         let _ = match source.language {
             Language::Glsl => writeln!(text, "#define {name} {value}"),
             _ => writeln!(text, "const {name} = {value};"),
         };
+    }
+    if source.language == Language::Glsl {
+        text.push_str(&source.passes.common());
     }
     text.push_str(source.text);
     if source.language == Language::Glsl {
@@ -370,12 +479,18 @@ pub fn build(source: Source<'_>, aa: Aa) -> Result<Built, ShaderError> {
             let _ = write!(text, "\n#undef {name}");
         }
     }
-    text.push_str(&source.language.postlude(aa));
-    Ok(Built {
-        text,
-        resources: Vec::new(),
-        notes: Vec::new(),
-    })
+    let mut sizes = String::new();
+    for (i, name) in CHANNELS.iter().enumerate() {
+        if bind.contains_key(*name) {
+            let _ = write!(
+                sizes,
+                "\n    iChannelResolution[{i}] = vec3(vec2(textureSize({name}, 0)), 1.0);"
+            );
+        }
+    }
+    let postlude = source.language.postlude(goal);
+    text.push_str(&postlude.replacen("void main() {", &format!("void main() {{{sizes}"), 1));
+    text
 }
 
 /// Packs uniform values into the WGSL layout of `struct Kabe`. `media` is the playing
@@ -409,16 +524,35 @@ pub fn pack_uniforms(
     bytes
 }
 
-/// Parses and validates a wallpaper shader with naga, reporting user line numbers.
+/// Checks a wallpaper shader and its passes, reporting user line numbers.
 pub fn validate(source: Source<'_>) -> Result<(), ShaderError> {
+    build(source, Aa::Off).map(|_| ())
+}
+
+/// Checks the [`text`] of a WGSL or GLSL shader with naga.
+pub(crate) fn check(
+    source: Source<'_>,
+    bind: &BTreeMap<String, String>,
+    goal: Goal,
+) -> Result<(), ShaderError> {
     let language = source.language;
-    let combined = build(source, Aa::Off)?.text;
-    if language == Language::Hlsl {
-        return hlsl::check(&combined);
-    }
-    let prelude_lines = line_breaks(language.prelude());
-    let before = prelude_lines + source.defines.len() as u32;
+    let combined = text(source, bind, goal);
+    let prelude_lines = line_breaks(&head(source, bind));
+    let values = prelude_lines + source.defines.len() as u32;
+    let common = match language {
+        Language::Glsl => line_breaks(&source.passes.common()),
+        _ => 0,
+    };
+    let before = values + common;
     let user_lines = before + 1..=before + 1 + line_breaks(source.text);
+    // The line of `common` that holds the start of `span`.
+    let common_line = |span: naga::Span| {
+        let line = span
+            .is_defined()
+            .then(|| span.location(&combined).line_number)?;
+        line.checked_sub(values)
+            .filter(|line| (1..=common).contains(line))
+    };
     let user_loc = |span: naga::Span| {
         if !span.is_defined() {
             return None;
@@ -452,6 +586,18 @@ pub fn validate(source: Source<'_>) -> Result<(), ShaderError> {
                 .parse(&options, &combined)
                 .map_err(|errors| {
                     let errors = &errors.errors;
+                    let shared = errors.iter().find_map(|err| {
+                        let line = Some(common_line(err.meta)?);
+                        Some((line, err.kind.to_string()))
+                    });
+                    if let (Some((line, message)), Some(file)) = (shared, &source.passes.common) {
+                        let error = ShaderError {
+                            line,
+                            column: None,
+                            message,
+                        };
+                        return error.of(file);
+                    }
                     // An error in the user text can cause more errors after it.
                     let (loc, error) = errors
                         .iter()
@@ -543,6 +689,14 @@ mod tests {
         assert!(!plain.same_shader(&Source::glsl("a")));
         assert!(!plain.same_shader(&Source {
             audio: true,
+            ..plain
+        }));
+        let passes = Passes {
+            common: Some("common.glsl".to_string()),
+            ..Passes::default()
+        };
+        assert!(!plain.same_shader(&Source {
+            passes: &passes,
             ..plain
         }));
     }
