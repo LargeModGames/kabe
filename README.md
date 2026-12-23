@@ -328,7 +328,7 @@ before, and `./survey-massif` is always a path.
 
 ### The wallpapers of the repository
 
-The folder [wallpapers](wallpapers) has sixteen wallpapers. Fifteen are kabe's own: four
+The folder [wallpapers](wallpapers) has nineteen wallpapers. Fifteen are kabe's own: four
 series of two, one of them also in Gruvbox colours, one instrument with a clock, two
 scenes, and three that draw the sound the computer plays:
 
@@ -377,7 +377,22 @@ The three `sound-` wallpapers follow the sound the computer plays (see "Sound"),
 nothing else moves them, so they have no `speed`. With no sound they rest: the bars lie
 flat, and the trace is a faint level line.
 
-The sixteenth is [wallpapers/star-nest](wallpapers/star-nest): "Star Nest" by Pablo Roman
+Three have several passes and come from the playground of
+[wgslift](https://github.com/LargeModGames/wgslift). They have their own colours, and the
+values of their `[define]` tables change the scene:
+
+| Folder | Wallpaper |
+| --- | --- |
+| `black-hole` | Black Hole. Light on its bent way around a black hole with a ring of hot gas. |
+| `swell` | Swell. The open sea with a low sun: about 100,000 waves from a measured spectrum. |
+| `coral` | Coral. Two substances on a grid that grow into coral, which ages, dies and grows again. |
+
+They need more of the graphics card than the others. At 2560x1440 on an RTX 4070 Ti SUPER,
+a frame of `swell`, `coral` and `black-hole` takes 0.6, 1.4 and 2.4 ms, and they hold about
+90, 70 and 160 MB for each monitor. On a laptop, give them a frame limit or a render scale.
+`black-hole` and `swell` repeat within the hour. `coral` keeps its state and goes on growing.
+
+The last one is [wallpapers/star-nest](wallpapers/star-nest): "Star Nest" by Pablo Roman
 Andrioli.
 
 ### A still picture
@@ -686,8 +701,9 @@ The starts of a new wallpaper in `crates/kabe-gui/templates/` are free of copyri
 
 A wallpaper in `wallpapers/` can have its own license. "Star Nest" by Pablo Roman
 Andrioli is under the MIT license
-([wallpapers/star-nest/LICENSE](wallpapers/star-nest/LICENSE)). The other wallpapers are
-kabe's own and have the license of kabe.
+([wallpapers/star-nest/LICENSE](wallpapers/star-nest/LICENSE)). `black-hole`, `swell` and
+`coral` are under the MIT license too, each with its text in the folder. The other
+wallpapers are kabe's own and have the license of kabe.
 
 The window draws its wide capitals in the font "Syncopate" by Astigmatic, which is in
 `crates/kabe-gui/fonts` and in the program `kabe-gui`. It is under the Apache License,

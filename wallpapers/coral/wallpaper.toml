@@ -1,0 +1,59 @@
+name = "Coral"
+author = "LargeModGames"
+license = "MIT"
+source = "https://github.com/LargeModGames/wgslift"
+shader = "lens.hlsl"
+
+[define]
+# Degrees above the floor.
+sun = 24
+# How soft the picture is in front of and behind the middle.
+focus = 1.0
+# The seconds that coral lives, and the seconds until it can grow there again.
+life = 11
+rest = 5
+
+[camera]
+start = [44, -14, 2.05]
+fov = 46
+drift = { pitch = 1.5, yaw = 5, seconds = 90 }
+
+[texture.colony]
+format = "rgba32float"
+size = [640, 360]
+
+[texture.relief]
+size = [640, 360]
+mips = 6
+
+[texture.hdr]
+
+[[pass]]
+file = "grow.hlsl"
+compute = "Seed"
+bind = { after = "colony" }
+once = true
+
+[[pass]]
+file = "grow.hlsl"
+compute = "Step"
+bind = { before = "colony.previous", after = "colony" }
+simulate = true
+repeat = 16
+
+[[pass]]
+file = "relief.hlsl"
+compute = "Raise"
+
+[[pass]]
+file = "relief.hlsl"
+pixel = "Blur"
+to = "relief.mip"
+bind = { source = "relief.above" }
+mips = "relief"
+
+[[pass]]
+file = "shade.hlsl"
+pixel = "main"
+to = "hdr"
+bind = { history = "hdr.previous" }

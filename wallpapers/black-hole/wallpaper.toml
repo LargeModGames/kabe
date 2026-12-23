@@ -1,0 +1,77 @@
+name = "Black Hole"
+author = "LargeModGames"
+license = "MIT"
+source = "https://github.com/LargeModGames/wgslift"
+shader = "tonemap.hlsl"
+
+[define]
+speed = 1.5
+# The hottest ring, in kelvin.
+temperature = 3500
+exposure = 1.7
+glow = 0.16
+
+[camera]
+start = [9, 0, 36]
+roll = 12
+fov = 40
+drift = { pitch = 1.2, yaw = 0, seconds = 80 }
+
+[texture.clouds]
+size = [512, 512]
+
+[texture.spectrum]
+size = [256, 1]
+
+[texture.light]
+
+[texture.escape]
+format = "rgba32float"
+
+[texture.hdr]
+
+[texture.bloom]
+scale = 0.5
+mips = 7
+
+[[pass]]
+file = "tables.hlsl"
+compute = "Clouds"
+bind = { result = "clouds" }
+once = true
+
+[[pass]]
+file = "tables.hlsl"
+compute = "Spectrum"
+bind = { result = "spectrum" }
+once = true
+
+[[pass]]
+file = "trace.hlsl"
+compute = "main"
+
+[[pass]]
+file = "sky.hlsl"
+compute = "main"
+bind = { result = "hdr", history = "hdr.previous" }
+
+[[pass]]
+file = "bloom.hlsl"
+pixel = "Down"
+to = "bloom"
+bind = { source = "hdr" }
+
+[[pass]]
+file = "bloom.hlsl"
+pixel = "Down"
+to = "bloom.mip"
+bind = { source = "bloom.above" }
+mips = "bloom"
+
+[[pass]]
+file = "bloom.hlsl"
+pixel = "Up"
+to = "bloom.mip"
+bind = { source = "bloom.below" }
+mips = "bloom.reverse"
+blend = "alpha"

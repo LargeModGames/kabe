@@ -17,6 +17,7 @@
   can keep the last frame, and there are compute and vertex shaders, mip levels, blending,
   simulation steps and a camera with a slow movement. So a Shadertoy shader with Buffer A to
   D can run.
+- Three wallpapers with several passes: Black Hole, Swell (the open sea) and Coral.
 - An HLSL shader can `#include` files that are beside it.
 - `kabe shot` prints a line for each value of an HLSL shader that nothing sets, as `kabe
   run` does.

@@ -1,0 +1,189 @@
+name = "Swell"
+author = "LargeModGames"
+license = "MIT"
+source = "https://github.com/LargeModGames/wgslift"
+shader = "tonemap.hlsl"
+
+[define]
+# Metres in a second. A stronger wind makes higher waves.
+wind = 12
+foamy = 0.5
+cloudy = 0.5
+# Degrees above the horizon.
+sunHeight = 1.7
+exposure = 0.6
+
+[camera]
+start = [2, 0, 1]
+eye = [0, 5, 0]
+fov = 46
+drift = { pitch = 0.3, yaw = 1.2, seconds = 40 }
+
+[texture.noises]
+size = [512, 512]
+mips = 8
+
+[texture.sunlightTable]
+size = [256, 64]
+
+[texture.clear]
+size = [256, 128]
+
+[texture.sky]
+size = [1024, 256]
+mips = 8
+
+[texture.spectrum]
+format = "rgba32float"
+size = [256, 256, 6]
+
+[texture.rows]
+format = "rgba32float"
+size = [256, 256, 6]
+
+[texture.waves]
+format = "rgba32float"
+size = [256, 256, 6]
+
+[texture.foam]
+size = [256, 256, 3]
+
+[texture.shape]
+size = [256, 256, 3]
+mips = 8
+
+[texture.slope]
+size = [256, 256, 3]
+mips = 9
+
+[texture.hdr]
+
+[texture.depth]
+format = "depth32float"
+
+[texture.bloom]
+scale = 0.5
+mips = 7
+
+[sampler.linearSky]
+address = ["repeat", "clamp"]
+
+[sampler.seaSampler]
+address = ["repeat", "repeat"]
+anisotropy = 8
+
+[[pass]]
+file = "noise.hlsl"
+compute = "Noise"
+bind = { result = "noises" }
+once = true
+
+[[pass]]
+file = "sky.hlsl"
+pixel = "Smaller"
+to = "noises.mip"
+bind = { larger = "noises.above" }
+once = true
+mips = "noises"
+
+[[pass]]
+file = "air.hlsl"
+compute = "Sunlight"
+bind = { result = "sunlightTable" }
+once = true
+
+[[pass]]
+file = "waves.hlsl"
+compute = "Spectrum"
+bind = { result = "spectrum" }
+
+[[pass]]
+file = "fft.hlsl"
+compute = "Rows"
+bind = { source = "spectrum", result = "rows" }
+threads = [128, 256, 6]
+
+[[pass]]
+file = "fft.hlsl"
+compute = "Columns"
+bind = { source = "rows", result = "waves" }
+threads = [128, 256, 6]
+
+[[pass]]
+file = "surface.hlsl"
+compute = "Foam"
+bind = { before = "foam.previous", after = "foam" }
+simulate = true
+
+[[pass]]
+file = "surface.hlsl"
+compute = "Shape"
+bind = { after = "shape.mip" }
+
+[[pass]]
+file = "surface.hlsl"
+compute = "Slope"
+bind = { before = "foam", after = "slope.mip" }
+
+[[pass]]
+file = "surface.hlsl"
+compute = "Smaller"
+bind = { before = "shape.above", after = "shape.mip" }
+mips = "shape"
+
+[[pass]]
+file = "surface.hlsl"
+compute = "Smaller"
+bind = { before = "slope.above", after = "slope.mip" }
+mips = "slope"
+
+[[pass]]
+file = "air.hlsl"
+compute = "Clear"
+bind = { result = "clear" }
+
+[[pass]]
+file = "sky.hlsl"
+compute = "Reflected"
+bind = { result = "sky.mip" }
+
+[[pass]]
+file = "sky.hlsl"
+pixel = "Smaller"
+to = "sky.mip"
+bind = { larger = "sky.above" }
+mips = "sky"
+
+[[pass]]
+file = "sky.hlsl"
+pixel = "Behind"
+to = "hdr"
+
+[[pass]]
+file = "sea.hlsl"
+vertex = "Grid"
+pixel = "Shade"
+to = "hdr"
+depth = "depth"
+draw = { vertices = 842, instances = 460, topology = "triangle-strip" }
+
+[[pass]]
+file = "bloom.hlsl"
+pixel = "Down"
+to = "bloom"
+bind = { source = "hdr" }
+
+[[pass]]
+file = "bloom.hlsl"
+pixel = "Down"
+to = "bloom.mip"
+bind = { source = "bloom.above" }
+mips = "bloom"
+
+[[pass]]
+file = "bloom.hlsl"
+pixel = "Up"
+to = "bloom.mip"
+bind = { source = "bloom.below" }
+mips = "bloom.reverse"
+blend = "alpha"
