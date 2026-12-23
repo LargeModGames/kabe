@@ -120,7 +120,7 @@ fn shot(options: args::Shot) -> Result<(), String> {
         ));
     }
     let wallpaper = named(&Library::here(), &options.wallpaper);
-    let wallpaper = Wallpaper::load(wallpaper, &Values::default())?;
+    let wallpaper = show::load(wallpaper, &Values::default())?;
     let pixels = wallpaper.still(options.size, options.time)?;
     std::fs::write(&options.picture, kabe::png::encode(options.size, &pixels))
         .map_err(|e| format!("cannot write {picture}: {e}"))

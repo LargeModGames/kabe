@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use crate::aa::{self, Aa, Post};
 use crate::audio;
+use crate::hlsl::{self, Resource, Slot};
 use crate::lyrics;
 use crate::media::{self, Cover};
 use crate::picture::{self, Picture};
@@ -98,12 +99,15 @@ pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     format: wgpu::TextureFormat,
-    pipeline_layout: wgpu::PipelineLayout,
+    bind_group_layout: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
     uniform_buffer: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
+    /// What the shader declares itself. Only an HLSL shader has it.
+    own: Option<Own>,
     /// The spectrum and the waveform of the sound, see [`audio::Frame::texture`].
     audio_texture: wgpu::Texture,
+    audio_sampler: wgpu::Sampler,
     /// The shader reads the playing track.
     media: bool,
     /// The wallpaper reacts to the sound.
@@ -120,6 +124,103 @@ pub struct Renderer {
     aa: Aa,
     /// The passes after the shader of `aa`. Off and SSAA have none.
     post: Option<Post>,
+}
+
+/// The bind group of the resources that an HLSL shader declares.
+#[derive(Debug)]
+struct Own {
+    layout: wgpu::BindGroupLayout,
+    group: wgpu::BindGroup,
+    /// Each constant buffer with its bytes and the values that a frame writes.
+    buffers: Vec<(wgpu::Buffer, Vec<u8>, Vec<Slot>)>,
+}
+
+impl Own {
+    fn new(
+        device: &wgpu::Device,
+        resources: Vec<(u32, Resource)>,
+        audio: &wgpu::Texture,
+        sampler: &wgpu::Sampler,
+    ) -> Option<Self> {
+        if resources.is_empty() {
+            return None;
+        }
+        let audio = audio.create_view(&wgpu::TextureViewDescriptor::default());
+        let blank = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("kabe-blank"),
+            size: wgpu::Extent3d::default(),
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let blank = blank.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut buffers = Vec::new();
+        let mut places = Vec::new();
+        for (binding, resource) in resources {
+            let view = if resource == Resource::Sound {
+                &audio
+            } else {
+                &blank
+            };
+            let (ty, buffer) = match resource {
+                Resource::Buffer(bytes, slots) => {
+                    let size = bytes.len() as u64;
+                    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("kabe-constants"),
+                        size,
+                        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    });
+                    buffers.push((buffer, bytes, slots));
+                    let ty = wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: NonZeroU64::new(size),
+                    };
+                    (ty, Some(buffers.len() - 1))
+                }
+                Resource::Sound | Resource::Blank => (PICTURE, None),
+                Resource::Sampler => (SAMPLER, None),
+            };
+            places.push((fragment(binding, ty), buffer, view));
+        }
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("kabe-own-layout"),
+            entries: &places.iter().map(|(entry, ..)| *entry).collect::<Vec<_>>(),
+        });
+        let entries: Vec<_> = places
+            .iter()
+            .map(|(entry, buffer, view)| wgpu::BindGroupEntry {
+                binding: entry.binding,
+                resource: match (buffer, entry.ty) {
+                    (Some(buffer), _) => buffers[*buffer].0.as_entire_binding(),
+                    (None, SAMPLER) => wgpu::BindingResource::Sampler(sampler),
+                    _ => wgpu::BindingResource::TextureView(view),
+                },
+            })
+            .collect();
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("kabe-own"),
+            layout: &layout,
+            entries: &entries,
+        });
+        Some(Self {
+            layout,
+            group,
+            buffers,
+        })
+    }
+
+    /// Writes the values of one frame. `kabe` is the packed `struct Kabe`.
+    fn write(&mut self, queue: &wgpu::Queue, kabe: &[u8; shader::UNIFORM_SIZE]) {
+        for (buffer, bytes, slots) in &mut self.buffers {
+            hlsl::fill(bytes, slots, kabe);
+            queue.write_buffer(buffer, 0, bytes);
+        }
+    }
 }
 
 /// The part of the picture that no bar of the system covers, such as the taskbar: left, top,
@@ -226,12 +327,6 @@ impl Renderer {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        let fragment = |binding, ty| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty,
-            count: None,
-        };
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("kabe-bind-group-layout"),
             entries: &[
@@ -243,18 +338,8 @@ impl Renderer {
                         min_binding_size: NonZeroU64::new(shader::UNIFORM_SIZE as u64),
                     },
                 ),
-                fragment(
-                    1,
-                    wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                ),
-                fragment(
-                    2,
-                    wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                ),
+                fragment(1, PICTURE),
+                fragment(2, SAMPLER),
             ],
         });
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -275,23 +360,23 @@ impl Renderer {
                 },
             ],
         });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("kabe-pipeline-layout"),
-            bind_group_layouts: &[Some(&bind_group_layout)],
-            immediate_size: 0,
-        });
-        let pipeline = create_pipeline(&device, &pipeline_layout, format, source, aa)?;
+        let built = shader::build(source, aa)?;
+        let own = Own::new(&device, built.resources, &audio_texture, &audio_sampler);
+        let layouts = (&bind_group_layout, own.as_ref().map(|own| &own.layout));
+        let pipeline = create_pipeline(&device, layouts, format, source.language, built.text)?;
         let post = Post::new(&device, &queue, format, aa);
 
         let mut renderer = Self {
             device,
             queue,
             format,
-            pipeline_layout,
+            bind_group_layout,
             pipeline,
             uniform_buffer,
             bind_group,
+            own,
             audio_texture,
+            audio_sampler,
             media: reads_media(source),
             audio: source.audio,
             lines: Vec::new(),
@@ -356,13 +441,17 @@ impl Renderer {
     /// Replaces the active wallpaper shader after validating the new source.
     pub fn set_shader(&mut self, source: Source<'_>) -> Result<(), RenderError> {
         shader::validate(source)?;
+        let built = shader::build(source, self.aa)?;
+        let (audio, sampler) = (&self.audio_texture, &self.audio_sampler);
+        let own = Own::new(&self.device, built.resources, audio, sampler);
         self.pipeline = create_pipeline(
             &self.device,
-            &self.pipeline_layout,
+            (&self.bind_group_layout, own.as_ref().map(|own| &own.layout)),
             self.format,
-            source,
-            self.aa,
+            source.language,
+            built.text,
         )?;
+        self.own = own;
         if let Some(post) = &mut self.post {
             post.reset();
         }
@@ -471,6 +560,9 @@ impl Renderer {
         });
         let bytes = shader::pack_uniforms(uniforms, media, area, levels);
         self.queue.write_buffer(&self.uniform_buffer, 0, &bytes);
+        if let Some(own) = &mut self.own {
+            own.write(&self.queue, &bytes);
+        }
         if let Some(layer) = &mut self.picture_layer {
             layer.prepare(&self.device, &self.queue, &self.pictures, size, area, cover);
         }
@@ -496,6 +588,9 @@ impl Renderer {
             let mut pass = aa::begin(&mut encoder, &[&scene], clear);
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.bind_group, &[]);
+            if let Some(own) = &self.own {
+                pass.set_bind_group(hlsl::GROUP, &own.group, &[]);
+            }
             pass.draw(0..3, 0..1);
             if self.post.is_none() {
                 self.draw_layers(&mut pass)?;
@@ -553,6 +648,24 @@ impl Renderer {
             return Err(RenderError::Pipeline(err.to_string()));
         }
         pixels
+    }
+}
+
+/// A picture that the shader can sample, in a bind group layout.
+const PICTURE: wgpu::BindingType = wgpu::BindingType::Texture {
+    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+    view_dimension: wgpu::TextureViewDimension::D2,
+    multisampled: false,
+};
+/// A linear sampler in a bind group layout.
+const SAMPLER: wgpu::BindingType = wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering);
+
+fn fragment(binding: u32, ty: wgpu::BindingType) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty,
+        count: None,
     }
 }
 
@@ -651,26 +764,34 @@ fn read_pixels(
     Ok(rows.flat_map(|padded| &padded[..row]).copied().collect())
 }
 
+/// `layouts` are the bind groups of kabe and of the shader itself, and `text` is the shader
+/// from [`shader::build`].
 fn create_pipeline(
     device: &wgpu::Device,
-    layout: &wgpu::PipelineLayout,
+    (kabe, own): (&wgpu::BindGroupLayout, Option<&wgpu::BindGroupLayout>),
     format: wgpu::TextureFormat,
-    source: Source<'_>,
-    aa: Aa,
+    language: Language,
+    text: String,
 ) -> Result<wgpu::RenderPipeline, RenderError> {
-    let text = shader::build(source, aa).into();
+    let text = text.into();
     let oom_scope = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
     let internal_scope = device.push_error_scope(wgpu::ErrorFilter::Internal);
     let validation_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
 
+    let layouts = [Some(kabe), own];
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("kabe-pipeline-layout"),
+        bind_group_layouts: &layouts[..1 + usize::from(own.is_some())],
+        immediate_size: 0,
+    });
     let vertex = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("kabe-vertex"),
         source: wgpu::ShaderSource::Wgsl(shader::VERTEX_WGSL.into()),
     });
     let fragment = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("kabe-shader"),
-        source: match source.language {
-            Language::Wgsl => wgpu::ShaderSource::Wgsl(text),
+        source: match language {
+            Language::Wgsl | Language::Hlsl => wgpu::ShaderSource::Wgsl(text),
             Language::Glsl => wgpu::ShaderSource::Glsl {
                 shader: text,
                 stage: wgpu::naga::ShaderStage::Fragment,
@@ -680,7 +801,7 @@ fn create_pipeline(
     });
     let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("kabe-pipeline"),
-        layout: Some(layout),
+        layout: Some(&layout),
         vertex: wgpu::VertexState {
             module: &vertex,
             entry_point: Some(shader::VERTEX_ENTRY),
@@ -692,7 +813,7 @@ fn create_pipeline(
         multisample: wgpu::MultisampleState::default(),
         fragment: Some(wgpu::FragmentState {
             module: &fragment,
-            entry_point: Some(source.language.fragment_entry()),
+            entry_point: Some(language.fragment_entry()),
             compilation_options: wgpu::PipelineCompilationOptions::default(),
             targets: &[Some(format.into())],
         }),
@@ -1106,6 +1227,111 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         };
         let pixels = draw_glsl(&gpu, source, [2, 2], &uniforms);
         assert_eq!(pixels, vec![[51, 102, 153, 255]; 4]);
+    }
+
+    #[test]
+    fn hlsl_draws_its_constants_opaque_with_the_origin_at_the_top_left() {
+        let Some(gpu) = shared_gpu() else {
+            eprintln!("skipping GPU HLSL test: no compatible adapter found");
+            return;
+        };
+        let source = "\
+cbuffer Frame { float2 resolution; float time; };
+float3 tint;
+float4 main(float4 p : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+    float2 same = abs(p.xy / resolution - uv) < 0.001 ? uv : 0;
+    return float4(same, time * tint.b, 0);
+}
+";
+        let defines = [("tint".to_string(), "0.0, 0.0, 0.5".to_string())];
+        let source = Source {
+            defines: &defines,
+            ..Source::hlsl(source)
+        };
+        let uniforms = Uniforms {
+            resolution: [2.0, 4.0],
+            mouse: [0.0, 0.0],
+            time: 0.4,
+            delta: 0.0,
+            frame: 0,
+            date: [0.0; 4],
+        };
+        let expected: Vec<[u8; 4]> = [32, 96, 159, 223]
+            .into_iter()
+            .flat_map(|green| [[64, green, 51, 255], [191, green, 51, 255]])
+            .collect();
+        // The four points of SSAA lie around the centre of the pixel, so their mean is it.
+        for aa in [Aa::Off, Aa::Ssaa] {
+            let (device, queue) = (gpu.device.clone(), gpu.queue.clone());
+            let mut renderer = Renderer::with_aa(device, queue, STILL_FORMAT, source, aa).unwrap();
+            let pixels = renderer.still([2, 4], &uniforms).unwrap();
+            assert_eq!(pixels.as_chunks::<4>().0, expected, "{aa:?}");
+        }
+    }
+
+    #[test]
+    fn a_renderer_changes_between_hlsl_and_wgsl() {
+        let Some(gpu) = shared_gpu() else {
+            eprintln!("skipping GPU HLSL change test: no compatible adapter found");
+            return;
+        };
+        let uniforms = Uniforms {
+            resolution: [1.0, 1.0],
+            mouse: [0.0, 0.0],
+            time: 0.2,
+            delta: 0.0,
+            frame: 0,
+            date: [0.0; 4],
+        };
+        let red = "float time; float4 main() : SV_Target { return float4(time, 0, 0, 1); }";
+        let two = "cbuffer A { float time; }; cbuffer B { float weight = 0.6; };
+float4 main() : SV_Target { return float4(0, time, weight, 1); }";
+        let blue =
+            "fn main_image(p: vec2<f32>) -> vec4<f32> { return vec4(0.0, 0.0, kabe.time, 1.0); }";
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let (device, queue) = (gpu.device.clone(), gpu.queue.clone());
+        let red = Source::hlsl(red);
+        let mut renderer = Renderer::with_aa(device, queue, format, red, Aa::Taa).unwrap();
+        let texture = create_offscreen_texture(&gpu.device, 1, 1, format);
+        let pixel = |renderer: &mut Renderer| {
+            renderer.render(&texture, &uniforms).unwrap();
+            read_rgba8_pixels(&gpu.device, &gpu.queue, &texture)[0]
+        };
+        assert_eq!(pixel(&mut renderer), [51, 0, 0, 255]);
+        renderer.set_shader(Source::wgsl(blue)).unwrap();
+        assert_eq!(pixel(&mut renderer), [0, 0, 51, 255]);
+        renderer.set_shader(Source::hlsl(two)).unwrap();
+        assert_eq!(pixel(&mut renderer), [0, 51, 153, 255]);
+    }
+
+    #[test]
+    fn hlsl_reads_the_sound() {
+        let Some(gpu) = shared_gpu() else {
+            eprintln!("skipping GPU HLSL sound test: no compatible adapter found");
+            return;
+        };
+        let source = "\
+Texture2D<float> kabe_audio_texture; SamplerState smooth_clamp;
+float4 main(float2 uv : TEXCOORD0) : SV_Target {
+    return kabe_audio_texture.SampleLevel(smooth_clamp, float2(uv.x, 0.25), 0);
+}
+";
+        let source = Source {
+            audio: true,
+            ..Source::hlsl(source)
+        };
+        let (device, queue) = (gpu.device.clone(), gpu.queue.clone());
+        let mut renderer = Renderer::new(device, queue, STILL_FORMAT, source).unwrap();
+        let uniforms = Uniforms {
+            resolution: [64.0, 1.0],
+            mouse: [0.0, 0.0],
+            time: 1.0,
+            delta: 0.0,
+            frame: 60,
+            date: [0.0; 4],
+        };
+        let pixels = renderer.still([64, 1], &uniforms).unwrap();
+        assert!(pixels.as_chunks::<4>().0.iter().any(|pixel| pixel[0] > 0));
     }
 
     #[test]

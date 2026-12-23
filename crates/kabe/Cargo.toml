@@ -27,6 +27,8 @@ tidewarp = { version = "0.4.4", default-features = false }
 toml = { version = "1", default-features = false, features = ["std", "serde", "parse"] }
 # Downloads the cover of the playing track on Linux, and its lyrics.
 ureq = { version = "3", default-features = false, features = ["rustls"] }
+# Translates HLSL shaders to WGSL.
+wgslift = "0.3"
 wgpu = { version = "=30.0.2", default-features = false, features = ["std", "dx12", "vulkan", "wgsl", "glsl"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]

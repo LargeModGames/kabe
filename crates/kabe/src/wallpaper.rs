@@ -4,6 +4,7 @@ use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::aa::Aa;
 use crate::manifest;
 use crate::picture::Picture;
 use crate::render::{self, Renderer, STILL_FORMAT};
@@ -51,8 +52,8 @@ impl Wallpaper {
                 );
             }
             format!(
-                "cannot tell what {name} is: a shader file ends in .wgsl, .glsl or .frag, and a \
-                 wallpaper is a folder with {}",
+                "cannot tell what {name} is: a shader file ends in .wgsl, .glsl, .frag or .hlsl, \
+                 and a wallpaper is a folder with {}",
                 manifest::FILE
             )
         })?;
@@ -61,7 +62,7 @@ impl Wallpaper {
         let (defines, lines, pictures, audio, fps) = manifest
             .map(|m| (m.values(language), m.lines(), m.pictures(), m.audio, m.fps))
             .unwrap_or_default();
-        let wallpaper = Self {
+        let mut wallpaper = Self {
             origin,
             shader,
             language,
@@ -75,6 +76,9 @@ impl Wallpaper {
         };
         shader::validate(wallpaper.source())
             .map_err(|e| format!("{}: {e}", wallpaper.shader.display()))?;
+        if let Ok(built) = shader::build(wallpaper.source(), Aa::Off) {
+            wallpaper.notes.extend(built.notes);
+        }
         Ok(wallpaper)
     }
 
@@ -93,7 +97,8 @@ impl Wallpaper {
         self.fps
     }
 
-    /// A line for each value that the settings give to this wallpaper and that does not fit it.
+    /// A line for each value of the settings that does not fit this wallpaper, and for each
+    /// value of an HLSL shader that nothing sets.
     pub fn notes(&self) -> &[String] {
         &self.notes
     }

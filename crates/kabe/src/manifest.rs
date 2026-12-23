@@ -209,6 +209,8 @@ impl Manifest {
                 let kind = match language {
                     Language::Wgsl => "vec3<f32>",
                     Language::Glsl => "vec3",
+                    // kabe writes the numbers into a constant buffer.
+                    Language::Hlsl => return format!("{red:?}, {green:?}, {blue:?}"),
                 };
                 format!("{kind}({red:?}, {green:?}, {blue:?})")
             }
@@ -508,6 +510,7 @@ colour = \"#ffffff\"
         let text = |language| manifest.values(language)[0].1.clone();
         assert_eq!(text(Language::Wgsl), "vec3<f32>(1.0, 0.5019608, 0.0)");
         assert_eq!(text(Language::Glsl), "vec3(1.0, 0.5019608, 0.0)");
+        assert_eq!(text(Language::Hlsl), "1.0, 0.5019608, 0.0");
     }
 
     #[test]

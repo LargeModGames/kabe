@@ -3,6 +3,7 @@
 pub mod aa;
 pub mod audio;
 pub mod command;
+mod hlsl;
 #[cfg(windows)]
 pub mod icon;
 pub mod library;

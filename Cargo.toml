@@ -11,6 +11,14 @@ license = "GPL-3.0-or-later"
 repository = "https://github.com/LargeModGames/kabe"
 publish = false
 
+# The translation of a shader takes about a millisecond either way, and the program is
+# 1.1 MB smaller.
+[profile.release.package.wgslift]
+opt-level = "s"
+
+[profile.release.package.wgslift-syntax]
+opt-level = "s"
+
 [workspace.lints.rust]
 # The platform modules need raw window handles and system calls; each one allows it by name.
 unsafe_code = "deny"

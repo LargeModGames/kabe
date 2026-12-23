@@ -43,8 +43,8 @@ pub struct Show {
     replan: Replan,
 }
 
-/// Reads a wallpaper and prints what the settings give it and it cannot take.
-fn load(path: PathBuf, values: &Values) -> Result<Wallpaper, String> {
+/// Reads a wallpaper and prints its notes: a value that does not fit it, or that nothing sets.
+pub fn load(path: PathBuf, values: &Values) -> Result<Wallpaper, String> {
     let wallpaper = Wallpaper::load(path, values)?;
     for note in wallpaper.notes() {
         eprintln!("kabe: {note}");

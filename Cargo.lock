@@ -1741,6 +1741,7 @@ dependencies = [
  "toml",
  "ureq",
  "wgpu",
+ "wgslift",
  "windows",
  "zbus 6.6.0",
 ]
@@ -4229,6 +4230,21 @@ dependencies = [
  "static_assertions",
  "web-sys",
 ]
+
+[[package]]
+name = "wgslift"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bc8cdde530c8df116d14580fb3147dba333a49a37deacab9b47d81ca4ac40bf5"
+dependencies = [
+ "wgslift-syntax",
+]
+
+[[package]]
+name = "wgslift-syntax"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b3bb8c0816a6d3bb4c2be427507d09c77e33fde370623d6dfc1957458f697fbb"
 
 [[package]]
 name = "winapi"

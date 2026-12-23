@@ -8,26 +8,31 @@ use chrono::{Datelike, Timelike};
 use wgpu::naga;
 
 use crate::aa::Aa;
+use crate::hlsl;
 use crate::picture::Picture;
 use crate::text::Line;
 
 /// Language of a wallpaper shader.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Language {
     /// WGSL that defines `main_image` and reads the uniform block `kabe`.
     Wgsl,
     /// GLSL in the Shadertoy form: it defines `mainImage` and reads `iResolution`, `iTime`,
     /// `iTimeDelta`, `iFrame`, `iMouse` and `iDate`.
     Glsl,
+    /// HLSL: a Direct3D pixel shader `main`, whose constant buffers kabe fills by the names
+    /// of their members.
+    Hlsl,
 }
 
 impl Language {
-    /// The language that the extension of `path` names: `.wgsl`, `.glsl` or `.frag`.
+    /// The language that the extension of `path` names: `.wgsl`, `.glsl`, `.frag` or `.hlsl`.
     #[must_use]
     pub fn from_path(path: &Path) -> Option<Self> {
         match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
             "wgsl" => Some(Self::Wgsl),
             "glsl" | "frag" => Some(Self::Glsl),
+            "hlsl" => Some(Self::Hlsl),
             _ => None,
         }
     }
@@ -37,6 +42,7 @@ impl Language {
         match self {
             Self::Wgsl => PRELUDE,
             Self::Glsl => GLSL_PRELUDE,
+            Self::Hlsl => "",
         }
     }
 
@@ -49,14 +55,14 @@ impl Language {
         };
         // A rotated grid of four points, and eight points of the Halton (2, 3) sequence.
         let offset = match (self, aa) {
-            (Self::Wgsl, Aa::Ssaa) => "kabe_ssaa[i]",
-            (Self::Wgsl, Aa::Taa) => "kabe_taa[kabe.frame % 8u]",
+            (Self::Wgsl | Self::Hlsl, Aa::Ssaa) => "kabe_ssaa[i]",
+            (Self::Wgsl | Self::Hlsl, Aa::Taa) => "kabe_taa[kabe.frame % 8u]",
             (Self::Glsl, Aa::Ssaa) => "kabe_ssaa[kabe_i]",
             (Self::Glsl, Aa::Taa) => "kabe_taa[kabe_frame % 8u]",
             _ => "vec2(0.0)",
         };
         match self {
-            Self::Wgsl => WGSL_POSTLUDE,
+            Self::Wgsl | Self::Hlsl => WGSL_POSTLUDE,
             Self::Glsl => GLSL_POSTLUDE,
         }
         .replace("COUNT", count)
@@ -67,6 +73,7 @@ impl Language {
         match self {
             Self::Wgsl => "fn main_image(frag_coord: vec2<f32>) -> vec4<f32>",
             Self::Glsl => "void mainImage(out vec4 fragColor, in vec2 fragCoord)",
+            Self::Hlsl => hlsl::SIGNATURE,
         }
     }
 
@@ -74,7 +81,7 @@ impl Language {
     #[must_use]
     pub fn fragment_entry(self) -> &'static str {
         match self {
-            Self::Wgsl => "kabe_fs",
+            Self::Wgsl | Self::Hlsl => "kabe_fs",
             Self::Glsl => "main",
         }
     }
@@ -116,6 +123,19 @@ impl<'a> Source<'a> {
     pub fn glsl(text: &'a str) -> Self {
         Self {
             language: Language::Glsl,
+            defines: &[],
+            text,
+            lines: &[],
+            pictures: &[],
+            audio: false,
+        }
+    }
+
+    /// An HLSL pixel shader.
+    #[must_use]
+    pub fn hlsl(text: &'a str) -> Self {
+        Self {
+            language: Language::Hlsl,
             defines: &[],
             text,
             lines: &[],
@@ -315,15 +335,32 @@ impl fmt::Display for ShaderError {
 
 impl std::error::Error for ShaderError {}
 
+/// A wallpaper shader with the kabe text around it: WGSL, or GLSL for a GLSL shader.
+pub struct Built {
+    /// The text for the graphics API.
+    pub text: String,
+    /// What the shader of an HLSL wallpaper reads.
+    pub(crate) resources: Vec<(u32, hlsl::Resource)>,
+    /// A line for each value of the shader that nothing sets.
+    pub notes: Vec<String>,
+}
+
 /// Puts the kabe text of its language around the user wallpaper shader text. The entry
-/// point draws the points of `aa` in each pixel.
-#[must_use]
-pub fn build(source: Source<'_>, aa: Aa) -> String {
+/// point draws the points of `aa` in each pixel. HLSL becomes WGSL, and only this can fail.
+pub fn build(source: Source<'_>, aa: Aa) -> Result<Built, ShaderError> {
+    if source.language == Language::Hlsl {
+        let module = hlsl::translate(source)?;
+        return Ok(Built {
+            text: module.wgsl + &source.language.postlude(aa),
+            resources: module.resources,
+            notes: module.notes,
+        });
+    }
     let mut text = String::from(source.language.prelude());
     for (name, value) in source.defines {
         let _ = match source.language {
-            Language::Wgsl => writeln!(text, "const {name} = {value};"),
             Language::Glsl => writeln!(text, "#define {name} {value}"),
+            _ => writeln!(text, "const {name} = {value};"),
         };
     }
     text.push_str(source.text);
@@ -334,7 +371,11 @@ pub fn build(source: Source<'_>, aa: Aa) -> String {
         }
     }
     text.push_str(&source.language.postlude(aa));
-    text
+    Ok(Built {
+        text,
+        resources: Vec::new(),
+        notes: Vec::new(),
+    })
 }
 
 /// Packs uniform values into the WGSL layout of `struct Kabe`. `media` is the playing
@@ -371,7 +412,10 @@ pub fn pack_uniforms(
 /// Parses and validates a wallpaper shader with naga, reporting user line numbers.
 pub fn validate(source: Source<'_>) -> Result<(), ShaderError> {
     let language = source.language;
-    let combined = build(source, Aa::Off);
+    let combined = build(source, Aa::Off)?.text;
+    if language == Language::Hlsl {
+        return hlsl::check(&combined);
+    }
     let prelude_lines = line_breaks(language.prelude());
     let before = prelude_lines + source.defines.len() as u32;
     let user_lines = before + 1..=before + 1 + line_breaks(source.text);
@@ -395,11 +439,13 @@ pub fn validate(source: Source<'_>) -> Result<(), ShaderError> {
         Some(name.as_str())
     };
     let module = match language {
-        Language::Wgsl => naga::front::wgsl::parse_str(&combined).map_err(|err| {
-            let loc = err.labels().find_map(|(span, _)| user_loc(span));
-            let value = err.labels().find_map(|(span, _)| value_of(span));
-            shader_error(language, loc, value, err.message().to_string())
-        })?,
+        Language::Wgsl | Language::Hlsl => {
+            naga::front::wgsl::parse_str(&combined).map_err(|err| {
+                let loc = err.labels().find_map(|(span, _)| user_loc(span));
+                let value = err.labels().find_map(|(span, _)| value_of(span));
+                shader_error(language, loc, value, err.message().to_string())
+            })?
+        }
         Language::Glsl => {
             let options = naga::front::glsl::Options::from(naga::ShaderStage::Fragment);
             naga::front::glsl::Frontend::default()
@@ -568,6 +614,7 @@ mod tests {
         assert_eq!(language("a.wgsl"), Some(Language::Wgsl));
         assert_eq!(language("some.dir/a.glsl"), Some(Language::Glsl));
         assert_eq!(language("a.FRAG"), Some(Language::Glsl));
+        assert_eq!(language("a.hlsl"), Some(Language::Hlsl));
         for other in ["a.txt", "a", "glsl", ".glsl", "a.glsl.bak"] {
             assert_eq!(language(other), None, "{other}");
         }
@@ -814,11 +861,12 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
                 .unwrap()
         }
         let wgsl = "fn main_image(p: vec2<f32>) -> vec4<f32> { return vec4<f32>(p, 0.0, 1.0); }";
-        let wgsl = naga::front::wgsl::parse_str(&build(Source::wgsl(wgsl), Aa::Off)).unwrap();
+        let wgsl = naga::front::wgsl::parse_str(&build(Source::wgsl(wgsl), Aa::Off).unwrap().text);
+        let wgsl = wgsl.unwrap();
         let glsl = naga::front::glsl::Frontend::default()
             .parse(
                 &naga::ShaderStage::Fragment.into(),
-                &build(Source::glsl(GLSL_VALID), Aa::Off),
+                &build(Source::glsl(GLSL_VALID), Aa::Off).unwrap().text,
             )
             .unwrap();
         let expected = (
@@ -832,13 +880,16 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     #[test]
     fn the_entry_point_of_each_anti_aliasing_method_is_valid() {
         let wgsl = "fn main_image(p: vec2<f32>) -> vec4<f32> { return vec4<f32>(p, 0.0, 1.0); }";
+        let hlsl = "float4 main(float4 p : SV_Position) : SV_Target { return p; }";
         for aa in Aa::ALL {
+            let text = |source| build(source, aa).unwrap().text;
             let modules = [
-                naga::front::wgsl::parse_str(&build(Source::wgsl(wgsl), aa)).unwrap(),
+                naga::front::wgsl::parse_str(&text(Source::wgsl(wgsl))).unwrap(),
+                naga::front::wgsl::parse_str(&text(Source::hlsl(hlsl))).unwrap(),
                 naga::front::glsl::Frontend::default()
                     .parse(
                         &naga::ShaderStage::Fragment.into(),
-                        &build(Source::glsl(GLSL_VALID), aa),
+                        &text(Source::glsl(GLSL_VALID)),
                     )
                     .unwrap(),
             ];
