@@ -1,6 +1,7 @@
 //! A wallpaper that the Editor has open. Its files are in a working folder, so the wallpaper
 //! of the library changes only when the user saves.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -214,11 +215,13 @@ pub struct Session {
     manifest: Manifest,
     /// The text of the shader.
     code: String,
-    /// The manifest and the shader as the library has them.
-    saved: (String, String),
-    /// The change times of the manifest and of the shader in the working folder, when the
-    /// session last read or wrote them.
-    seen: [Option<SystemTime>; 2],
+    /// The files of the passes, which another program can change.
+    parts: BTreeMap<String, String>,
+    /// The manifest, the shader and the files of the passes as the library has them.
+    saved: (String, String, BTreeMap<String, String>),
+    /// The change times of these files in the working folder, when the session last read or
+    /// wrote them.
+    seen: Vec<Option<SystemTime>>,
     /// The session has a change that the working folder does not have yet.
     unwritten: bool,
 }
@@ -234,16 +237,17 @@ impl Session {
         if !work.join(manifest::FILE).is_file() {
             copy_files(home, &work).map_err(|e| cannot("copy to", &work, &e))?;
         }
-        let (doc, manifest, code) = read(&work)?;
-        let (saved, _, saved_code) = read(home)?;
+        let (doc, manifest, code, parts) = read(&work)?;
+        let (saved, _, saved_code, saved_parts) = read(home)?;
         let mut session = Self {
             home: home.to_path_buf(),
             work,
             doc,
             manifest,
             code,
-            saved: (saved.to_string(), saved_code),
-            seen: [None; 2],
+            parts,
+            saved: (saved.to_string(), saved_code, saved_parts),
+            seen: Vec::new(),
             unwritten: false,
         };
         session.seen = session.stamps();
@@ -283,15 +287,23 @@ impl Session {
 
     /// Says if the wallpaper differs from the one of the library.
     pub fn changed(&self) -> bool {
-        self.doc.to_string() != self.saved.0 || self.code != self.saved.1
+        self.doc.to_string() != self.saved.0
+            || self.code != self.saved.1
+            || self.parts != self.saved.2
     }
 
-    fn files(&self) -> [PathBuf; 2] {
-        [self.work.join(manifest::FILE), self.shader_file()]
+    fn stamps(&self) -> Vec<Option<SystemTime>> {
+        let own = [self.work.join(manifest::FILE), self.shader_file()];
+        let parts = self.parts.keys().map(|name| self.work.join(name));
+        own.into_iter()
+            .chain(parts)
+            .map(|file| stamp(&file))
+            .collect()
     }
 
-    fn stamps(&self) -> [Option<SystemTime>; 2] {
-        self.files().map(|file| stamp(&file))
+    /// Says that the library has the wallpaper as it is now.
+    fn keep(&mut self) {
+        self.saved = (self.doc.to_string(), self.code.clone(), self.parts.clone());
     }
 
     /// Changes the manifest. A change that kabe cannot read as a manifest is not made, and
@@ -473,10 +485,14 @@ impl Session {
         if !std::mem::take(&mut self.unwritten) {
             return Ok(false);
         }
-        let [manifest, shader] = self.files();
+        let (manifest, shader) = (self.work.join(manifest::FILE), self.shader_file());
         std::fs::write(&manifest, self.doc.to_string())
             .map_err(|e| cannot("write", &manifest, &e))?;
         std::fs::write(&shader, &self.code).map_err(|e| cannot("write", &shader, &e))?;
+        // The new text can include another file.
+        if let Ok(parts) = parts(&self.work, &self.manifest, &self.code) {
+            self.parts = parts;
+        }
         self.seen = self.stamps();
         Ok(true)
     }
@@ -488,9 +504,11 @@ impl Session {
             return Ok(false);
         }
         self.seen = self.stamps();
-        let (doc, manifest, code) = read(&self.work)?;
-        let same = doc.to_string() == self.doc.to_string() && code == self.code;
-        (self.doc, self.manifest, self.code) = (doc, manifest, code);
+        let (doc, manifest, code, parts) = read(&self.work)?;
+        let same =
+            doc.to_string() == self.doc.to_string() && code == self.code && parts == self.parts;
+        (self.doc, self.manifest, self.code, self.parts) = (doc, manifest, code, parts);
+        self.seen = self.stamps();
         Ok(!same)
     }
 
@@ -499,7 +517,7 @@ impl Session {
         self.unwritten = true;
         self.flush()?;
         copy_files(&self.work, &self.home).map_err(|e| cannot("write", &self.home, &e))?;
-        self.saved = (self.doc.to_string(), self.code.clone());
+        self.keep();
         Ok(())
     }
 
@@ -517,7 +535,7 @@ impl Session {
         copy_files(&works, &home).map_err(|e| cannot("write", &home, &e))?;
         let _ = std::fs::remove_dir_all(&self.work);
         (self.home, self.work) = (home, works);
-        self.saved = (self.doc.to_string(), self.code.clone());
+        self.keep();
         self.seen = self.stamps();
         Ok(())
     }
@@ -525,23 +543,37 @@ impl Session {
     /// Puts back the wallpaper as the library has it.
     pub fn revert(&mut self) -> Result<(), String> {
         copy_files(&self.home, &self.work).map_err(|e| cannot("copy to", &self.work, &e))?;
-        (self.doc, self.manifest, self.code) = read(&self.work)?;
-        self.saved = (self.doc.to_string(), self.code.clone());
+        (self.doc, self.manifest, self.code, self.parts) = read(&self.work)?;
+        self.keep();
         self.seen = self.stamps();
         self.unwritten = false;
         Ok(())
     }
 
     /// Ends the work on a wallpaper that has no change: its working folder is not needed.
-    pub fn close(self) {
-        if !self.changed() {
+    pub fn close(mut self) {
+        // Another program can have changed a file a moment ago.
+        if self.poll().is_ok() && !self.changed() {
             let _ = std::fs::remove_dir_all(&self.work);
         }
     }
 }
 
-/// Reads the manifest and the shader of the wallpaper in `folder`.
-fn read(folder: &Path) -> Result<(DocumentMut, Manifest, String), String> {
+/// The files of the passes of a wallpaper, and those that its shaders include.
+fn parts(
+    folder: &Path,
+    manifest: &Manifest,
+    code: &str,
+) -> Result<BTreeMap<String, String>, String> {
+    let mut passes = manifest.passes();
+    passes.read(folder, code)?;
+    Ok(passes.files)
+}
+
+/// Reads the manifest, the shader and the files of the passes of the wallpaper in `folder`.
+fn read(
+    folder: &Path,
+) -> Result<(DocumentMut, Manifest, String, BTreeMap<String, String>), String> {
     let file = folder.join(manifest::FILE);
     let text = std::fs::read_to_string(&file).map_err(|e| cannot("read", &file, &e))?;
     let manifest = manifest::parse(&text).map_err(|e| format!("{}: {e}", file.display()))?;
@@ -550,7 +582,8 @@ fn read(folder: &Path) -> Result<(DocumentMut, Manifest, String), String> {
         .map_err(|e| format!("{}: {e}", file.display()))?;
     let shader = folder.join(&manifest.shader);
     let code = std::fs::read_to_string(&shader).map_err(|e| cannot("read", &shader, &e))?;
-    Ok((doc, manifest, code))
+    let parts = parts(folder, &manifest, &code)?;
+    Ok((doc, manifest, code, parts))
 }
 
 /// The table of a text line or of a picture.
@@ -770,6 +803,37 @@ colour = \"foreground\"
         assert_eq!(session.code(), other);
         assert_eq!(session.poll(), Ok(false));
         assert!(session.changed());
+    }
+
+    #[test]
+    fn a_changed_file_of_a_pass_is_read_and_never_lost() {
+        let scratch = Scratch::new("parts");
+        let home = wallpaper(&scratch.0);
+        let file = home.join(manifest::FILE);
+        let text = std::fs::read_to_string(&file).unwrap();
+        let pass = "[texture.a]\n[[pass]]\nfile = \"a.glsl\"\nto = \"a\"\n";
+        std::fs::write(&file, format!("{text}\n{pass}")).unwrap();
+        std::fs::write(home.join("a.glsl"), "one").unwrap();
+        let works = scratch.0.join("editing");
+        let session = Session::open(&home, &works).unwrap();
+        assert!(!session.changed());
+        let part = session.work().join("a.glsl");
+        std::fs::write(&part, "longer").unwrap();
+        let later = SystemTime::now() + std::time::Duration::from_secs(2);
+        let open = std::fs::File::options().write(true).open(&part).unwrap();
+        open.set_modified(later).unwrap();
+        drop(open);
+        // The window can close before it looks at the files again.
+        session.close();
+        assert_eq!(std::fs::read_to_string(&part).unwrap(), "longer");
+        let mut session = Session::open(&home, &works).unwrap();
+        assert!(session.changed());
+        session.save().unwrap();
+        assert!(!session.changed());
+        let saved = std::fs::read_to_string(home.join("a.glsl")).unwrap();
+        assert_eq!(saved, "longer");
+        session.close();
+        assert!(!part.exists());
     }
 
     #[test]
