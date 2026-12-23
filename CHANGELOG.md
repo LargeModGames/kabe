@@ -8,6 +8,12 @@
 - The window shows which wallpapers react to sound: a mark on the tile and a line in the
   side panel of the Library. The Details tab of the Editor has a switch "Reacts to sound"
   (`audio = true` in `wallpaper.toml`).
+- HLSL wallpapers: a file that ends in `.hlsl` is a Direct3D pixel shader with one pass. kabe
+  fills its constant buffers by the names of their members (`time`, `resolution`, the values
+  of `[define]`), so most shaders for Windows Terminal or for the wgslift playground with one
+  pass run as they are.
+- `kabe shot` prints a line for each value of an HLSL shader that nothing sets, as `kabe
+  run` does.
 - A wallpaper can ask for fewer frames with `fps` in its `wallpaper.toml`. A monitor draws
   it at that rate when its own frame limit is higher. The Survey Sheet wallpapers ask for
   10 frames in a second.

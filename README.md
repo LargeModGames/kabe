@@ -12,16 +12,17 @@ Live shader wallpapers for Windows and Linux. *Kabe* (壁) is Japanese for "wall
 kabe draws a GPU shader as your desktop wallpaper: behind the desktop icons on Windows,
 and on the background layer of Wayland compositors that have `wlr-layer-shell`.
 
-> **Status:** early development. `kabe run` draws a WGSL shader, or a GLSL shader in the
-> Shadertoy form, as the wallpaper of each monitor on Windows and on Wayland compositors
-> with `wlr-layer-shell`. `kabe-gui` is a window to choose a wallpaper and to change its
+> **Status:** early development. `kabe run` draws a WGSL shader, a GLSL shader in the
+> Shadertoy form or an HLSL pixel shader as the wallpaper of each monitor on Windows and on
+> Wayland compositors with `wlr-layer-shell`. `kabe-gui` is a window to choose a wallpaper and to change its
 > values. Version 0.1.0 is the first one to try, as a download for Windows.
 
 ## Plan for the first version
 
 - Windows, and Wayland compositors with `wlr-layer-shell` (tested on Hyprland).
 - One wallpaper for each monitor.
-- Shaders in WGSL, and GLSL shaders in the Shadertoy form (single pass).
+- Shaders in WGSL, GLSL shaders in the Shadertoy form, and HLSL pixel shaders (single
+  pass).
 - A frame limit, and pause rules for a full-screen window and for battery power.
 - A separate GUI program to browse and select wallpapers. The renderer runs alone, so
   the GUI uses no resources when it is closed.
@@ -65,7 +66,7 @@ kabe run [wallpaper] [--fps N] [--scale N] [--aa METHOD] [--covered RULE] [--bat
 
 A wallpaper is a shader file, a wallpaper folder or the name of a wallpaper of the library
 (see below). The end of the file name says which language a shader has: `.wgsl` is WGSL,
-and `.glsl` and `.frag` are GLSL. Ctrl+C ends the run. `kabe restore` in another terminal
+`.glsl` and `.frag` are GLSL, and `.hlsl` is HLSL. Ctrl+C ends the run. `kabe restore` in another terminal
 ends it too (see "Commands for a run").
 
 `--fps N` is the frame limit (60 when it is not given). A monitor that is slower than
@@ -226,7 +227,8 @@ in the form `"#rrggbb"`. The shader reads it by its name: kabe puts `#define spe
 before a GLSL shader and `const speed = 0.25;` before a WGSL shader. A colour is a `vec3`
 with parts from 0 to 1. A shader that defines one of these names
 itself gets an error, so take that line out of the shader. In GLSL, `true` and `false`
-work in the code of the shader (`if (fast)`), but not in `#if`: use `1` and `0` there.
+work in the code of the shader (`if (fast)`), but not in `#if`: use `1` and `0` there. An
+HLSL shader declares these names itself, see "HLSL pixel shaders".
 
 ### Text over the picture
 
@@ -479,6 +481,49 @@ of `iDate` counts from 0, and the alpha value of `fragColor` is not used. The di
 - kabe does not know the mouse buttons. `iMouse.xy` follows the pointer all the time,
   and a shader never sees a click.
 - The shader must not have a `#version` line.
+
+### HLSL pixel shaders
+
+An HLSL wallpaper is a normal Direct3D pixel shader with the entry point `main`, in one pass.
+[wgslift](https://github.com/LargeModGames/wgslift) translates it, and kabe reads it as HLSL
+2021. It declares the values that it needs, in any `cbuffer` or outside of one, and kabe
+fills them by their names:
+
+```hlsl
+cbuffer Frame {
+    float2 resolution;
+    float time;
+};
+float speed = 1;                // a value of [define], or else this default
+
+float4 main(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+    return float4(uv, 0.5 + 0.5 * sin(time * speed), 1);
+}
+```
+
+`uv` goes from 0 at the top left to 1. The alpha value of the result is not used. These are
+the names, in small or capital letters and with or without `_`. A name that starts with
+`time`, `resolution`, `mouse` or `frame` can have a `g`, `i`, `u` or `f` before it (`iTime`,
+`g_Resolution`):
+
+| Name | Value |
+| --- | --- |
+| `time`, `seconds`, `totalTime`, `elapsedTime`, `globalTime`, `gameTime`, `currentTime` | seconds since the start, back at 0 after each hour |
+| `frame`, `frameCount`, `frameIndex`, `frameNumber` | the frame counter |
+| `resolution`, `viewport`, and `screen`, `viewport`, `render`, `target`, `output` or `window` with `Size` | the size of the picture in pixels. A `float4` has 1 / size after it |
+| `mouse`, `cursor`, `pointer`, also with `Pos` or `Position` | the pointer from 0 to 1, with the origin at the top left. The value for a pressed button (`mouseDown`) is always 0 |
+| `delta`, `deltaTime`, `timeDelta`, `frameTime`, `dt` | seconds since the previous frame |
+| `texelSize`, `pixelSize`, `invResolution`, `inverseResolution`, `rcpResolution` | 1 / size of the picture |
+| `kabe_date`, `kabe_media`, `kabe_area`, `kabe_audio`, `kabe_audio_att`, `kabe_level` | the `float4` (`float2` for the last one) that WGSL reads as `kabe.date` and so on |
+
+- A value of `[define]` goes to the member with the same name, and it wins over the names of
+  the table. A colour fits a `float3`, or a `float4` with the alpha value 1.
+- A member that has no value and no default is 0. `kabe run` and `kabe shot` print its name.
+- The sound (see "Sound") is the texture `Texture2D<float> kabe_audio_texture`, for a
+  sampler of any name. kabe has no other textures.
+- A pixel shader for Windows Terminal runs as it is. `shaderTexture`, the text of the
+  terminal, is empty.
+- kabe has no `#include`, no vertex or compute shaders and no second pass yet.
 
 ## The window
 

@@ -6,7 +6,7 @@ This file says where kabe is going. It is a direction, not a plan with dates.
 
 - Windows, and Wayland compositors with `wlr-layer-shell`.
 - More than one monitor.
-- WGSL shaders and Shadertoy-style GLSL (single pass).
+- WGSL shaders, Shadertoy-style GLSL and HLSL pixel shaders (single pass).
 - A frame limit and pause rules.
 - A separate GUI program to pick a wallpaper.
 
@@ -58,7 +58,7 @@ This file says where kabe is going. It is a direction, not a plan with dates.
 | Shadertoy imports | Partly: shaders with one pass and no textures |
 | Steam Workshop | Planned |
 | Native MilkDrop 2 and 3 | Through tidewarp |
-| HLSL shader imports | Through wgslift |
+| HLSL shader imports | Partly: pixel shaders with one pass and no textures, through wgslift |
 | Multi-pass shaders | Possible |
 | Compute shader wallpapers | Possible |
 | Audio reactivity | Possible |
