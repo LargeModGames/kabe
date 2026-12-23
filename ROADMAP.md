@@ -6,7 +6,7 @@ This file says where kabe is going. It is a direction, not a plan with dates.
 
 - Windows, and Wayland compositors with `wlr-layer-shell`.
 - More than one monitor.
-- WGSL shaders, Shadertoy-style GLSL and HLSL pixel shaders (single pass).
+- WGSL shaders, Shadertoy-style GLSL and HLSL pixel shaders, with one pass or several.
 - A frame limit and pause rules.
 - A separate GUI program to pick a wallpaper.
 
@@ -36,7 +36,7 @@ This file says where kabe is going. It is a direction, not a plan with dates.
 | Kind | Needs |
 | --- | --- |
 | 1 | The shader host of the first version. |
-| 2, 5, 6 | More than one pass, buffers that keep their content between frames, texture inputs. Kind 5 also needs mouse buttons. |
+| 2, 5, 6 | More than one pass and buffers that keep their content between frames (done), picture files as inputs. Kind 5 also needs mouse buttons. |
 | 3 | Audio capture and tidewarp. |
 | 4 | A scene format, picture decoding, particles. |
 | 7 | Data sources and text drawing. |
@@ -55,7 +55,7 @@ This file says where kabe is going. It is a direction, not a plan with dates.
 | Standalone WGSL shaders | Done |
 | CLI control | Done (`kabe run`, `kabe restore`), more commands planned |
 | A window to choose wallpapers | Done (`kabe-gui`: library, values, settings, editor) |
-| Shadertoy imports | Partly: shaders with one pass and no textures |
+| Shadertoy imports | Partly: shaders with buffers, and no picture files as inputs |
 | Steam Workshop | Planned |
 | Native MilkDrop 2 and 3 | Through tidewarp |
 | HLSL shader imports | Partly: pixel shaders with one pass and no textures, through wgslift |

@@ -12,6 +12,12 @@
   fills its constant buffers by the names of their members (`time`, `resolution`, the values
   of `[define]`), so most shaders for Windows Terminal or for the wgslift playground with one
   pass run as they are.
+- Wallpapers with several passes: `[[pass]]` in `wallpaper.toml` lists the shaders that run
+  before the one of the picture, in HLSL or in GLSL. They share textures and buffers, which
+  can keep the last frame, and there are compute and vertex shaders, mip levels, blending,
+  simulation steps and a camera with a slow movement. So a Shadertoy shader with Buffer A to
+  D can run.
+- An HLSL shader can `#include` files that are beside it.
 - `kabe shot` prints a line for each value of an HLSL shader that nothing sets, as `kabe
   run` does.
 - A wallpaper can ask for fewer frames with `fps` in its `wallpaper.toml`. A monitor draws

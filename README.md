@@ -21,8 +21,8 @@ and on the background layer of Wayland compositors that have `wlr-layer-shell`.
 
 - Windows, and Wayland compositors with `wlr-layer-shell` (tested on Hyprland).
 - One wallpaper for each monitor.
-- Shaders in WGSL, GLSL shaders in the Shadertoy form, and HLSL pixel shaders (single
-  pass).
+- Shaders in WGSL, GLSL shaders in the Shadertoy form, and HLSL pixel shaders, with one
+  pass or several.
 - A frame limit, and pause rules for a full-screen window and for battery power.
 - A separate GUI program to browse and select wallpapers. The renderer runs alone, so
   the GUI uses no resources when it is closed.
@@ -389,7 +389,9 @@ kabe shot <wallpaper> <picture.png> [--size WxH] [--time S]
 ```
 
 The picture has 480x270 pixels and shows the wallpaper after 10 seconds when the options
-are not given. The pointer is in the centre of the picture. The file is not compressed.
+are not given. The pointer is in the centre of the picture. The file is not compressed. A
+wallpaper with passes that keep a state first runs up to that time: the last second, or up
+to 20 seconds for a simulation.
 
 ### WGSL
 
@@ -453,8 +455,8 @@ wallpaper does with sound.
 
 ### GLSL in the Shadertoy form
 
-A GLSL wallpaper shader is one pass in the form that Shadertoy uses. It defines
-`mainImage` and reads these inputs:
+A GLSL wallpaper shader has the form that Shadertoy uses. It defines `mainImage` and reads
+these inputs:
 
 ```glsl
 // iResolution: vec3   size of the picture in pixels (z is 1)
@@ -475,16 +477,16 @@ As on Shadertoy, `fragCoord` and `iMouse` have their origin at the bottom left, 
 of `iDate` counts from 0, and the alpha value of `fragColor` is not used. The differences from Shadertoy:
 
 - Only the inputs above exist, and `iArea` is kabe's own. `iChannel0` is the sound (see
-  "Sound") in a wallpaper with `audio = true`. kabe has no other textures and no buffers
-  yet, so a shader that reads `iChannel1` to `iChannel3`, or a picture in `iChannel0`,
-  does not run.
+  "Sound") in a wallpaper with `audio = true`. In a wallpaper folder, `iChannel0` to
+  `iChannel3` can be the buffers of other shaders, and then `iChannelResolution` has their
+  sizes (see "Several passes"). kabe has no picture files as inputs yet.
 - kabe does not know the mouse buttons. `iMouse.xy` follows the pointer all the time,
   and a shader never sees a click.
 - The shader must not have a `#version` line.
 
 ### HLSL pixel shaders
 
-An HLSL wallpaper is a normal Direct3D pixel shader with the entry point `main`, in one pass.
+An HLSL wallpaper is a normal Direct3D pixel shader with the entry point `main`.
 [wgslift](https://github.com/LargeModGames/wgslift) translates it, and kabe reads it as HLSL
 2021. It declares the values that it needs, in any `cbuffer` or outside of one, and kabe
 fills them by their names:
@@ -520,10 +522,89 @@ the names, in small or capital letters and with or without `_`. A name that star
   the table. A colour fits a `float3`, or a `float4` with the alpha value 1.
 - A member that has no value and no default is 0. `kabe run` and `kabe shot` print its name.
 - The sound (see "Sound") is the texture `Texture2D<float> kabe_audio_texture`, for a
-  sampler of any name. kabe has no other textures.
+  sampler of any name. Other textures come from the passes of a wallpaper folder.
 - A pixel shader for Windows Terminal runs as it is. `shaderTexture`, the text of the
   terminal, is empty.
-- kabe has no `#include`, no vertex or compute shaders and no second pass yet.
+- An `#include` reads a file beside the shader.
+
+### Several passes
+
+A wallpaper folder can have more than one shader. `shader` stays the one that draws the
+picture. Each table `[[pass]]` is a shader that runs before it, from the top of the file to
+the bottom, and draws into a texture that the later ones read. This is a trail behind a
+moving spot, with a buffer as on Shadertoy:
+
+```toml
+shader = "image.glsl"
+bind = { iChannel0 = "trail" }           # iChannel0 of image.glsl
+
+[texture.trail]
+
+[[pass]]
+file = "trail.glsl"
+to = "trail"
+bind = { iChannel0 = "trail.previous" }  # what the texture had in the last frame
+```
+
+```glsl
+// trail.glsl: the spot of this frame over the last picture, a little darker.
+void mainImage(out vec4 c, in vec2 p) {
+    vec2 spot = iResolution.xy * (0.5 + 0.4 * vec2(cos(iTime), sin(2.0 * iTime)));
+    float light = smoothstep(0.05, 0.0, distance(p, spot) / iResolution.y);
+    vec4 last = iFrame == 0 ? vec4(0.0) : texture(iChannel0, p / iResolution.xy);
+    c = max(vec4(light), 0.97 * last);
+}
+```
+
+A Shadertoy shader with Buffer A to D gets a texture and a pass for each buffer, and
+`common = "common.glsl"` for its Common tab. A pass is a GLSL or an HLSL file, beside
+`wallpaper.toml`. An HLSL shader reads a texture under its own name, so it needs `bind` only
+when the names differ or for a part such as `trail.previous`. HLSL files can `#include`
+other files of the folder.
+
+The keys of a `[[pass]]`:
+
+| Key | Meaning |
+| --- | --- |
+| `file` | the shader file |
+| `to` | the texture that a pixel shader draws |
+| `pixel`, `compute`, `vertex` | the entry points in HLSL. Without one it is the pixel shader `main` |
+| `bind` | for a name in the shader, the texture or buffer: `name`, or `name.previous`, `name.mip`, `name.above` (the next larger level), `name.below` |
+| `once` | runs at the start and after a change of the size only |
+| `simulate` | runs in steps of 1/60 second, at any frame rate from 10 up |
+| `repeat` | runs this often in a frame or in a step, at most 256 times |
+| `mips` | runs for each smaller mip level of this texture, or from the smallest up with `"name.reverse"` |
+| `threads` | the threads of a compute shader. By default one for each texel or element that it writes |
+| `blend` | `"add"` or `"alpha"`: mixes with what the target has |
+| `draw` | what the vertex shader draws: `{ vertices = 6, instances = 100, topology = "triangle-list" }`. `instances` can name a buffer |
+| `depth` | a texture with the format `depth32float` |
+
+What the passes share:
+
+| Table | Keys |
+| --- | --- |
+| `[texture.NAME]` | `format` (a WebGPU name, `rgba16float` by default), `size = [512, 512]` or `[256, 256, 3]` with layers, or `scale = 0.5` for a part of the picture, `mips` |
+| `[buffer.NAME]` | `count`: the number of elements of a structured buffer |
+| `[sampler.NAME]` | `nearest`, `address = ["repeat", "clamp"]` (or `"mirror"`), `anisotropy`. Without the table the name says it: `pointWrap`, `linearClamp` |
+| `[camera]` | `start = [18, 28, 4.2]` (up, around, distance), `target`, or `eye` for a fixed place, `roll`, `fov`, and a slow movement: `drift = { pitch = 1, yaw = 5, seconds = 90 }` |
+
+An HLSL shader gets these names besides those of "HLSL pixel shaders":
+
+| Name | Value |
+| --- | --- |
+| `eye`, `eyePos`, `cameraPos`, `viewPos` | the place of the camera |
+| `camera`, `cameraBasis`, `viewRotation` as a `float3x3` | the directions right, up and forward, as its rows |
+| `zoom` | the tangent of half the angle of view |
+| `iteration` | the number of the run in this frame, for `repeat` and `simulate` |
+
+- In a pass, `resolution` and the pointer count in the texture that it draws. `frame` starts
+  at 0 when the textures are new, so also after a change of the size.
+- A pass cannot read the texture that it writes. It reads `name.previous`, or another mip
+  level.
+- Anti-aliasing with `taa` or `ssaa` is off for such a wallpaper, because it needs the scene
+  in one shader. `fxaa` and `smaa` work on the picture.
+- Each texture is in the memory of the graphics card for each monitor. One of `rgba16float`
+  in the size of the picture has 28 MB at 2560x1440.
 
 ## The window
 
@@ -554,9 +635,10 @@ without it.
     clock, the date, the playing track, its cover and its lyrics. Click a text line or a
     picture on the picture and drag it, or move it with the arrow keys (with Shift in
     larger steps). The fields change its text, place, size, side, font and colour.
-  - *Shader.* The text of the shader. An error marks its line, and the picture keeps the
-    last version that worked. "Open in my editor" opens the file in your own program, and
-    kabe reads the file again when that program saves it.
+  - *Shader.* The text of the shader that draws the picture. An error marks its line, and
+    the picture keeps the last version that worked. "Open in my editor" opens the file in
+    your own program, and kabe reads the file again when that program saves it, as it does
+    with the files of the other passes.
   - *Values.* The names, the kinds and the defaults of the table `[define]`.
   - *Details.* The name, the author and the licence of the wallpaper, and its files.
 
