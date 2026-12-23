@@ -114,6 +114,8 @@ pub struct Renderer {
     bind_group: wgpu::BindGroup,
     /// The passes before the shader, and what it reads itself.
     graph: Graph,
+    /// The frames that are left before a still, when it has begun.
+    ahead: Option<u32>,
     /// The spectrum and the waveform of the sound, see [`audio::Frame::texture`].
     audio_texture: wgpu::Texture,
     /// The shader reads the playing track.
@@ -298,6 +300,7 @@ impl Renderer {
             uniform_buffer,
             bind_group,
             graph,
+            ahead: None,
             audio_texture,
             media: reads_media(source),
             audio: source.audio,
@@ -577,10 +580,15 @@ impl Renderer {
         let internal_scope = self.device.push_error_scope(wgpu::ErrorFilter::Internal);
         let validation_scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let texture = offscreen(&self.device, size, self.format);
-        let cover = self.cover();
-        let pixels = self
-            .run_up(&texture, uniforms, cover)
-            .and_then(|()| read_pixels(&self.device, &self.queue, &texture));
+        let pixels = (|| {
+            while !self.warm_up(size, uniforms, 32)? {
+                // The frames must not pile up in memory.
+                let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+            }
+            self.ahead = None;
+            self.still_frame(&texture, uniforms)?;
+            read_pixels(&self.device, &self.queue, &texture)
+        })();
         let validation_err = pollster::block_on(validation_scope.pop());
         let internal_err = pollster::block_on(internal_scope.pop());
         let oom_err = pollster::block_on(oom_scope.pop());
@@ -590,30 +598,46 @@ impl Renderer {
         pixels
     }
 
-    /// Draws the frame of a still, after those that the passes of the wallpaper need for it.
-    fn run_up(
+    /// Draws up to `most` of the frames that the passes of the wallpaper need before the still
+    /// of `size` with `uniforms`. The result says if all of them are drawn.
+    /// [`Renderer::still`] draws those that are left.
+    ///
+    /// # Errors
+    ///
+    /// A frame that cannot be drawn.
+    pub fn warm_up(
+        &mut self,
+        size: [u32; 2],
+        uniforms: &Uniforms,
+        most: u32,
+    ) -> Result<bool, RenderError> {
+        let left = self.ahead.unwrap_or_else(|| {
+            if !self.graph.is_empty() {
+                self.graph.restart();
+            }
+            self.graph.run_up(uniforms.time)
+        });
+        let after = left.saturating_sub(most);
+        self.ahead = Some(after);
+        if left > 0 {
+            let texture = offscreen(&self.device, size, self.format);
+            for before in (after + 1..=left).rev() {
+                let time = uniforms.time - before as f32 / 60.0;
+                self.still_frame(&texture, &Uniforms { time, ..*uniforms })?;
+            }
+        }
+        Ok(after == 0)
+    }
+
+    fn still_frame(
         &mut self,
         texture: &wgpu::Texture,
         uniforms: &Uniforms,
-        cover: Option<Arc<Cover>>,
     ) -> Result<(), RenderError> {
-        if !self.graph.is_empty() {
-            self.graph.restart();
-        }
-        for before in (0..=self.graph.run_up(uniforms.time)).rev() {
-            let uniforms = Uniforms {
-                time: uniforms.time - before as f32 / 60.0,
-                ..*uniforms
-            };
-            // A still draws the test sound, and never starts the capture.
-            let sound = self.audio.then(|| audio::test(uniforms.time));
-            self.render_with(texture, &uniforms, cover.clone(), sound.as_ref())?;
-            // The frames must not pile up in memory.
-            if before % 32 == 1 {
-                let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
-            }
-        }
-        Ok(())
+        // A still draws the test sound, and never starts the capture.
+        let sound = self.audio.then(|| audio::test(uniforms.time));
+        let cover = self.cover();
+        self.render_with(texture, uniforms, cover, sound.as_ref())
     }
 }
 

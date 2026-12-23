@@ -165,17 +165,29 @@ impl Wallpaper {
 
 /// Draws the frame at `time` seconds with a renderer of [`Wallpaper::still_renderer`].
 pub fn still_frame(renderer: &mut Renderer, size: [u32; 2], time: u32) -> Result<Vec<u8>, String> {
+    let uniforms = still_uniforms(size, time);
+    renderer.still(size, &uniforms).map_err(|e| e.to_string())
+}
+
+/// Draws some of the frames that a wallpaper with a state needs before [`still_frame`], so a
+/// window can go on between them. The result says if all of them are drawn.
+pub fn warm_up(renderer: &mut Renderer, size: [u32; 2], time: u32) -> Result<bool, String> {
+    let uniforms = still_uniforms(size, time);
+    let warm = renderer.warm_up(size, &uniforms, 10);
+    warm.map_err(|e| e.to_string())
+}
+
+/// The frame of a run that draws 60 frames per second, with the pointer in the centre.
+fn still_uniforms(size: [u32; 2], time: u32) -> Uniforms {
     let [width, height] = size.map(|side| side as f32);
-    // The frame of a run that draws 60 frames per second, with the pointer in the centre.
-    let uniforms = Uniforms {
+    Uniforms {
         resolution: [width, height],
         mouse: [width / 2.0, height / 2.0],
         time: wrapped_time(Duration::from_secs(time.into())),
         delta: 1.0 / 60.0,
         frame: time.saturating_mul(60),
         date: local_date(),
-    };
-    renderer.still(size, &uniforms).map_err(|e| e.to_string())
+    }
 }
 
 #[cfg(test)]
@@ -212,8 +224,8 @@ mod tests {
     #[test]
     fn each_own_wallpaper_repeats_within_the_hour() {
         let _gpu = GPU.lock();
-        // Wallpapers of other authors, which do not repeat.
-        const OTHER: [&str; 1] = ["star-nest"];
+        // A wallpaper of another author does not repeat, and the state of a simulation goes on.
+        const OTHER: [&str; 2] = ["star-nest", "coral"];
         let difference = |a: &[u8], b: &[u8]| {
             let sum: u64 = a
                 .iter()
@@ -221,6 +233,19 @@ mod tests {
                 .map(|(a, b)| u64::from(a.abs_diff(*b)))
                 .sum();
             sum as f64 / a.len() as f64
+        };
+        let backends = if cfg!(windows) {
+            wgpu::Backends::DX12
+        } else {
+            wgpu::Backends::VULKAN
+        };
+        let (_, _, device, queue) = match render::open(backends) {
+            Ok(gpu) => gpu,
+            Err(error) if error.starts_with("cannot find a graphics adapter") => {
+                eprintln!("skipping the wallpaper test: {error}");
+                return;
+            }
+            Err(error) => panic!("{error}"),
         };
         let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../wallpapers");
         for entry in std::fs::read_dir(folder).unwrap() {
@@ -234,24 +259,23 @@ mod tests {
             if wallpaper.audio && !has_speed {
                 continue;
             }
-            // The speed of the manifest, then one that is not a whole number.
-            for speed in [None, Some("2.3")] {
+            // The speed of the manifest, then one that is not a whole number. The waves of the
+            // sea have the speed of real ones.
+            let speeds = [None, Some("2.3")];
+            let count = if path.ends_with("swell") { 1 } else { 2 };
+            for speed in &speeds[..count] {
                 if let Some(speed) = speed {
                     let named = |(name, _): &&mut (String, String)| name == "speed";
                     let value = wallpaper.defines.iter_mut().find(named);
                     let value = value.unwrap_or_else(|| panic!("{} has no speed", path.display()));
                     value.1 = speed.to_string();
                 }
-                let start = match wallpaper.still([64, 36], 0) {
-                    Ok(pixels) => pixels,
-                    Err(error) if error.starts_with("cannot find a graphics adapter") => {
-                        eprintln!("skipping the wallpaper test: {error}");
-                        return;
-                    }
-                    Err(error) => panic!("{}: {error}", path.display()),
-                };
-                let second = wallpaper.still([64, 36], 1).unwrap();
-                let last = wallpaper.still([64, 36], 3599).unwrap();
+                // One renderer for the three stills: the shader is the slow part.
+                let mut renderer = wallpaper
+                    .still_renderer(device.clone(), queue.clone())
+                    .unwrap();
+                let [start, second, last] =
+                    [0, 1, 3599].map(|time| still_frame(&mut renderer, [64, 36], time).unwrap());
                 // The step over the wrap is a step of one second, like the step after it.
                 let (step, wrap) = (difference(&start, &second), difference(&last, &start));
                 assert!(

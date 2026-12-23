@@ -314,10 +314,14 @@ pub struct Stills {
     /// The still that a thread draws now: its name, its number, its size, and the pixels or
     /// the error.
     drawing: Option<Drawing>,
+    /// The renderer of this still, while it draws the frames before it.
+    warming: Option<Made>,
 }
 
 /// A still is drawn with this many pixels for each pixel of its tile, and then made small.
 const OVERSAMPLE: u32 = 3;
+/// A still shows the wallpaper after this many seconds.
+const STILL_TIME: u32 = 10;
 
 impl Stills {
     /// No stills yet, on the graphics device of the window, with their files in `folder`.
@@ -327,6 +331,7 @@ impl Stills {
             folder,
             stills: HashMap::new(),
             drawing: None,
+            warming: None,
         }
     }
 
@@ -353,23 +358,34 @@ impl Stills {
         let Some((name, key, size, made)) = self.drawing.take() else {
             return false;
         };
-        let made = match made.try_recv() {
-            Ok(made) => made,
+        let warming = self.warming.take();
+        let mut done = match warming.map_or_else(|| made.try_recv(), |made| Ok(Ok(made))) {
+            Ok(done) => done,
             Err(mpsc::TryRecvError::Empty) => {
                 self.drawing = Some((name, key, size, made));
                 return true;
             }
             Err(mpsc::TryRecvError::Disconnected) => Err("the still was not drawn".to_string()),
         };
-        let small = made.and_then(|made| match made {
+        let large = size.map(|side| side * OVERSAMPLE);
+        if let Ok(Made::Renderer(renderer, _)) = &mut done {
+            match wallpaper::warm_up(renderer, large, STILL_TIME) {
+                Ok(true) => {}
+                // A few frames at a time, so the window stays smooth.
+                Ok(false) => {
+                    self.warming = done.ok();
+                    self.drawing = Some((name, key, size, made));
+                    ctx.request_repaint();
+                    return true;
+                }
+                Err(error) => done = Err(error),
+            }
+        }
+        let small = done.and_then(|made| match made {
             Made::Kept(small) => Ok(small),
             Made::Renderer(mut renderer, keep) => {
-                let large = size.map(|side| side * OVERSAMPLE);
-                let small = shrink(
-                    &wallpaper::still_frame(&mut renderer, large, 10)?,
-                    size,
-                    OVERSAMPLE,
-                );
+                let pixels = wallpaper::still_frame(&mut renderer, large, STILL_TIME)?;
+                let small = shrink(&pixels, size, OVERSAMPLE);
                 if let Some(file) = self.file(&name).filter(|_| keep) {
                     let written = file.parent().map_or(Ok(()), std::fs::create_dir_all);
                     let _ = written.and_then(|()| {
