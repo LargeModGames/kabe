@@ -517,7 +517,7 @@ impl App {
         std::thread::spawn(move || {
             let dialog = rfd::FileDialog::new()
                 .set_title("Add a wallpaper")
-                .add_filter("Wallpapers", &["wgsl", "glsl", "frag", "toml"]);
+                .add_filter("Wallpapers", &["wgsl", "glsl", "frag", "hlsl", "toml"]);
             let _ = sender.send(dialog.pick_file());
             ctx.request_repaint();
         });

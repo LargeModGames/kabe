@@ -83,7 +83,7 @@ pub fn add(user: &Path, source: &Path) -> Result<String, String> {
         .is_some_and(|name| name == manifest::FILE);
     if !manifest && Language::from_path(source).is_none() {
         return Err(format!(
-            "choose a shader file (.wgsl, .glsl, .frag) or the file {} of a wallpaper folder",
+            "choose a shader file (.wgsl, .glsl, .frag, .hlsl) or the file {} of a wallpaper folder",
             manifest::FILE
         ));
     }

@@ -13,7 +13,7 @@ use eframe::wgpu;
 use kabe::picture::Picture;
 use kabe::render::{Area, Renderer, STILL_FORMAT};
 use kabe::settings::Values;
-use kabe::shader::{Language, Source, Uniforms, local_date, wrapped_time};
+use kabe::shader::{Source, Uniforms, local_date, wrapped_time};
 use kabe::text::Line;
 use kabe::wallpaper::{self, Wallpaper};
 
@@ -21,7 +21,7 @@ use kabe::wallpaper::{self, Wallpaper};
 /// sound differs.
 fn shader_key(source: Source<'_>) -> u64 {
     let mut hasher = DefaultHasher::new();
-    (source.language == Language::Glsl).hash(&mut hasher);
+    source.language.hash(&mut hasher);
     source.defines.hash(&mut hasher);
     source.text.hash(&mut hasher);
     source.audio.hash(&mut hasher);
@@ -454,6 +454,8 @@ fn shrink(pixels: &[u8], size: [u32; 2], by: u32) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+
+    use kabe::shader::Language;
 
     use super::*;
 
